@@ -1,3 +1,5 @@
+import type { ApplicationIntegrations } from "@/features/integrations/types";
+
 // Shared domain types for LostGit Studio. UI components import from here only.
 
 export type Platform = "android" | "ios";
@@ -55,6 +57,8 @@ export interface ComponentContent {
   hidden?: boolean;
   items?: string[];
   active?: number;
+  src?: string;
+  assetId?: string;
 }
 
 export type ComponentProps = ComponentStyle & Layout & ComponentContent;
@@ -65,7 +69,9 @@ export type ActionEvent = "onClick" | "onLongPress" | "onChange" | "onSubmit" | 
 export type ComponentAction =
   | { type: "none" }
   | { type: "navigate"; screenId: string }
+  | { type: "goBack" }
   | { type: "workflow"; workflowId: string }
+  | { type: "setVariable"; name: string; operation: "set" | "increment" | "decrement"; value: string }
   | { type: "toast"; message: string }
   | { type: "openUrl"; url: string };
 
@@ -73,6 +79,12 @@ export type BindingKind = "static" | "dynamic" | "variable" | "database" | "api"
 export interface DataBinding {
   kind: BindingKind;
   value: string;
+  sourceId?: string;
+  path?: string;
+  transform?: string;
+  itemAlias?: string;
+  fallback?: string;
+  repeatQueryId?: string;
 }
 
 export interface AppComponent {
@@ -138,6 +150,7 @@ export interface AppSchema {
   navigation: { type: "tabs" | "stack"; routes: { screenId: string; label: string; icon: string }[] };
   variables: AppVariable[];
   workflows: Workflow[];
+  integrations?: ApplicationIntegrations;
 }
 
 export interface User {

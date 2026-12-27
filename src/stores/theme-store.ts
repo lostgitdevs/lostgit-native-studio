@@ -4,7 +4,9 @@ export type ThemeChoice = "dark" | "light" | "system";
 const KEY = "lostgit-theme";
 
 function apply(choice: ThemeChoice): void {
-  const dark = choice === "dark" || (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark =
+    choice === "dark" ||
+    (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.classList.toggle("dark", dark);
 }
 
@@ -18,7 +20,22 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   theme: "dark",
   setTheme: (theme) => {
     localStorage.setItem(KEY, theme);
-    apply(theme);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+
+    if (!reduced && typeof doc.startViewTransition === "function") {
+      doc.startViewTransition(() => {
+        apply(theme);
+      });
+    } else {
+      document.documentElement.classList.add("theme-transition");
+      apply(theme);
+      setTimeout(() => {
+        document.documentElement.classList.remove("theme-transition");
+      }, 260);
+    }
     set({ theme });
   },
   hydrate: () => {

@@ -22,14 +22,14 @@ export interface AppSpec {
   copy: AppCopy;
 }
 
-type Extra = Partial<Pick<AppComponent, "overrides" | "actions">>;
+type Extra = Partial<Pick<AppComponent, "overrides" | "actions" | "binding">>;
 type Make = (type: ComponentType, name: string, x: number, y: number, w: number, h: number, props?: Partial<ComponentProps>, extra?: Extra) => AppComponent;
 
 function maker(prefix: string): Make {
   let i = 0;
   return (type, name, x, y, w, h, props = {}, extra = {}) => ({
     id: `${prefix}_${++i}`, type, name, parentId: null, locked: false,
-    props: { x, y, w, h, ...props }, overrides: extra.overrides ?? {}, actions: extra.actions ?? {}, binding: null,
+    props: { x, y, w, h, ...props }, overrides: extra.overrides ?? {}, actions: extra.actions ?? {}, binding: extra.binding ?? null,
   });
 }
 
@@ -164,6 +164,7 @@ function home(s: AppSpec, c: Make): Screen {
 
 function detail(s: AppSpec, c: Make): Screen {
   const t = s.copy;
+  const isCommerce = s.kind === "commerce";
   return {
     id: `${s.id}_detail`, name: t.nav,
     components: [
@@ -171,13 +172,69 @@ function detail(s: AppSpec, c: Make): Screen {
       c("image", "Cover", 0, 56, 360, 200, { radius: 0 }),
       c("heading", "Title", 20, 272, 320, 30, { text: t.items[0] ?? t.hero, fontSize: 22, fontWeight: 700 }),
       c("text", "Description", 20, 308, 320, 44, { text: t.heroSub, color: MUTED, fontSize: 14 }),
-      c("heading", "Value", 20, 364, 160, 30, { text: t.stat, fontSize: 20, fontWeight: 700, color: s.primary }),
+      c("heading", "Value", 20, 364, 150, 30, { text: t.stat, fontSize: 20, fontWeight: 700, color: s.primary }),
+      ...(isCommerce
+        ? [
+            c("text", "Cart count", 180, 368, 160, 24, { text: "2", align: "right", fontSize: 13, fontWeight: 600, color: s.primary }, {
+              binding: { kind: "variable", value: "cartCount" },
+            }),
+          ]
+        : []),
       c("dropdown", "Option", 20, 408, 320, 56, { text: "Option", placeholder: t.tabs[0] ?? "Select" }),
       c("switch", "Notify me", 20, 478, 320, 36, { text: "Notify me about updates", color: s.primary }),
       c("slider", "Amount", 20, 528, 320, 32, { color: s.primary }),
-      c("button", "Primary action", 20, 584, 320, 52, { text: t.cta, background: s.primary, color: WHITE },
-        { actions: { onClick: { type: "toast", message: `${t.cta} — demo action` } } }),
+      ...(isCommerce
+        ? [
+            c("button", "Add to bag", 20, 584, 154, 52, { text: t.cta, background: s.primary, color: WHITE },
+              { actions: { onClick: { type: "setVariable", name: "cartCount", operation: "increment", value: "1" } } }),
+            c("button", "Checkout", 186, 584, 154, 52, { text: "Checkout", background: "transparent", color: s.primary, borderWidth: 1, borderColor: s.primary },
+              { actions: { onClick: { type: "navigate", screenId: `${s.id}_checkout` } } }),
+          ]
+        : [
+            c("button", "Primary action", 20, 584, 320, 52, { text: t.cta, background: s.primary, color: WHITE },
+              { actions: { onClick: { type: "toast", message: `${t.cta} — demo action` } } }),
+          ]),
       nav(s, c, 1),
+    ],
+  };
+}
+
+function checkout(s: AppSpec, c: Make): Screen {
+  return {
+    id: `${s.id}_checkout`, name: "Checkout",
+    components: [
+      c("appbar", "Checkout bar", 0, 0, 360, 56, { text: "Checkout" }),
+      c("card", "Bag summary", 20, 76, 320, 120, { radius: 14 }),
+      c("heading", "Order summary", 36, 92, 288, 28, { text: "Order summary", fontSize: 18, fontWeight: 700 }),
+      c("text", "Bag items", 36, 128, 288, 22, { text: "2", fontSize: 14, color: s.primary, fontWeight: 600 }, {
+        binding: { kind: "variable", value: "cartCount" },
+      }),
+      c("text", "Delivery", 36, 156, 288, 20, { text: "Express delivery included", fontSize: 12, color: MUTED }),
+      c("input", "Shipping address", 20, 216, 320, 56, { text: "Shipping address", placeholder: "221B Mercer Street, NY" }),
+      c("input", "Payment method", 20, 288, 320, 56, { text: "Payment card", placeholder: "•••• 4242" }),
+      c("button", "Place order", 20, 584, 320, 52, { text: "Place order", background: s.primary, color: WHITE }, {
+        actions: { onClick: { type: "navigate", screenId: `${s.id}_confirmed` } },
+      }),
+      nav(s, c, 1),
+    ],
+  };
+}
+
+function orderConfirmed(s: AppSpec, c: Make): Screen {
+  return {
+    id: `${s.id}_confirmed`, name: "Order Confirmed",
+    components: [
+      c("appbar", "Confirmed bar", 0, 0, 360, 56, { text: "Order Confirmed" }),
+      c("card", "Confirmation card", 20, 110, 320, 210, { background: s.primary, radius: 18, borderWidth: 0 }),
+      c("heading", "Confirmed title", 36, 138, 288, 36, { text: "Order confirmed", color: WHITE, fontSize: 24, fontWeight: 700 }),
+      c("text", "Confirmed subtitle", 36, 184, 288, 44, { text: "Your demo order has been recorded locally.", color: WHITE, fontSize: 14, opacity: 90 }),
+      c("text", "Confirmed count", 36, 240, 288, 24, { text: "2", color: WHITE, fontSize: 14, fontWeight: 600 }, {
+        binding: { kind: "variable", value: "cartCount" },
+      }),
+      c("button", "Back to store", 20, 584, 320, 52, { text: "Continue shopping", background: s.primary, color: WHITE }, {
+        actions: { onClick: { type: "navigate", screenId: `${s.id}_home` } },
+      }),
+      nav(s, c, 0),
     ],
   };
 }
@@ -202,7 +259,13 @@ function profile(s: AppSpec, c: Make): Screen {
 
 export function makeApp(s: AppSpec): AppSchema {
   const c = maker(s.id);
-  const screens = [home(s, c), signIn(s, c), detail(s, c), profile(s, c)];
+  const screens = [
+    home(s, c),
+    signIn(s, c),
+    detail(s, c),
+    ...(s.kind === "commerce" ? [checkout(s, c), orderConfirmed(s, c)] : []),
+    profile(s, c),
+  ];
   return {
     schemaVersion: 1,
     name: s.name,

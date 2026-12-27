@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+export type MotionPreference = "system" | "full" | "reduced";
+
 interface PreferencesState {
   sidebarCollapsed: boolean;
   projectView: "grid" | "list";
@@ -8,12 +10,16 @@ interface PreferencesState {
   createOpen: boolean;
   createPrompt: string;
   favoriteTemplates: string[];
+  motionPreference: MotionPreference;
+  introSeen: boolean;
   setSidebarCollapsed: (v: boolean) => void;
   setProjectView: (v: "grid" | "list") => void;
   setCommandOpen: (v: boolean) => void;
   openCreate: (prompt?: string) => void;
   closeCreate: () => void;
   toggleTemplateFavorite: (slug: string) => void;
+  setMotionPreference: (pref: MotionPreference) => void;
+  markIntroSeen: () => void;
 }
 
 export const usePreferences = create<PreferencesState>()(
@@ -25,6 +31,8 @@ export const usePreferences = create<PreferencesState>()(
       createOpen: false,
       createPrompt: "",
       favoriteTemplates: [],
+      motionPreference: "system",
+      introSeen: false,
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       setProjectView: (projectView) => set({ projectView }),
       setCommandOpen: (commandOpen) => set({ commandOpen }),
@@ -36,11 +44,18 @@ export const usePreferences = create<PreferencesState>()(
             ? s.favoriteTemplates.filter((x) => x !== slug)
             : [...s.favoriteTemplates, slug],
         })),
+      setMotionPreference: (motionPreference) => set({ motionPreference }),
+      markIntroSeen: () => set({ introSeen: true }),
     }),
     {
       name: "lostgit-preferences",
       skipHydration: true,
-      partialize: (s) => ({ sidebarCollapsed: s.sidebarCollapsed, projectView: s.projectView, favoriteTemplates: s.favoriteTemplates }),
+      partialize: (s) => ({
+        sidebarCollapsed: s.sidebarCollapsed,
+        projectView: s.projectView,
+        favoriteTemplates: s.favoriteTemplates,
+        motionPreference: s.motionPreference,
+      }),
     },
   ),
 );
