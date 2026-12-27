@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeHttpStatusToErrorCode } from "@/features/integrations/providers/adapter";
@@ -22,6 +23,7 @@ const BrokerRequestSchema = z.object({
  * or CORS-bypassing HTTP calls. Never echoes secret keys or raw Authorization headers back.
  */
 export async function POST(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const start = performance.now();
   let parsedBody: unknown;
   try {

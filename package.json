@@ -12,7 +12,12 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:check": "wrangler deploy --dry-run",
+    "cf:preview": "wrangler dev --local",
+    "cf:smoke": "node scripts/worker-smoke.mjs",
+    "cf:deploy": "opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -89,6 +94,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
+    "@opennextjs/cloudflare": "^1.21.2",
     "@tailwindcss/postcss": "^4.1.18",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.0.0",
@@ -111,6 +117,8 @@
     "tailwindcss": "^4.1.18",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.35.0",
-    "vitest": "^4.1.12"
-  }
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  },
+  "packageManager": "pnpm@11.25.0"
 }

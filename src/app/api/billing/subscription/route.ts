@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { sharedCommercialEngine } from "@/features/billing/engine/commercialEngine";
@@ -12,6 +13,7 @@ const SubscriptionPatchZod = z.object({
 });
 
 export async function PATCH(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   let raw: unknown;
   try {
     raw = await req.json();

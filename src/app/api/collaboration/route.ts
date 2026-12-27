@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { collaborativeDocumentToApplication } from "@/features/collaboration/core/CollaborativeDocument";
@@ -50,6 +51,7 @@ const CollabActionZod = z.discriminatedUnion("action", [
 ]);
 
 export async function GET(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const projectId = req.nextUrl.searchParams.get("projectId") ?? "prj_atelier";
   const workspaceId = req.nextUrl.searchParams.get("workspaceId") ?? "ws_default";
   const roomKey = sharedCollaborationRooms.buildRoomKey(workspaceId, projectId, "main");
@@ -68,6 +70,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   let raw: unknown;
   try {
     raw = await req.json();
