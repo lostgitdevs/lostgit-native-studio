@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { safeZustandStorage } from "@/lib/storage/safeStorage";
 
 // Demonstration session only: no password or token is ever stored.
 interface SessionState {
@@ -25,6 +26,6 @@ export const useSession = create<SessionState>()(
       update: (p) => set(p),
       signOut: () => set({ signedIn: false }),
     }),
-    { name: "lostgit-session", skipHydration: true },
+    { name: "lostgit-session", storage: createJSONStorage(() => safeZustandStorage), skipHydration: true },
   ),
 );

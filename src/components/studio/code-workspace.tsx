@@ -39,11 +39,12 @@ function monacoLang(lang: string): string {
 }
 
 export default function CodeWorkspace({ projectId }: { projectId: string }) {
-  const { projects } = useProjectsStore();
-  const { app, selectedIds, setAiDrawerOpen } = useEditorStore();
+  const project = useProjectsStore((s) => s.projects.find((p) => p.id === projectId));
+  const app = useEditorStore((s) => s.app);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const setAiDrawerOpen = useEditorStore((s) => s.setAiDrawerOpen);
   const { theme } = useThemeStore();
 
-  const project = projects.find((p) => p.id === projectId);
   const effectiveApp = app ?? project?.app;
 
   const [prevSnapshotFiles, setPrevSnapshotFiles] = useState<Record<string, string>>({});

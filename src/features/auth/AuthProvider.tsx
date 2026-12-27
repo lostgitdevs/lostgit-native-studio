@@ -9,7 +9,7 @@ import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { ensureProfile, fetchUserPreferences, signOutCloud } from "@/features/auth/service";
 import { fetchNotifications, fetchUserWorkspaces } from "@/features/workspaces/service";
 import { useCloudWorkspaceStore } from "@/stores/cloud-workspace-store";
-import { useEditorStore } from "@/stores/editor-store";
+import { clearPendingAutosave, useEditorStore } from "@/stores/editor-store";
 import { useSession } from "@/stores/session-store";
 import type { UserProfile } from "@/types/cloud";
 
@@ -41,8 +41,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Account switching / logout isolation: clear previous user's memory & workspace caches cleanly
     if (lastUserIdRef.current && lastUserIdRef.current !== nextUser?.id) {
       queryClient.clear();
+      clearPendingAutosave();
       useCloudWorkspaceStore.getState().resetForAccountChange();
-      useEditorStore.setState({ projectId: null, app: null, selectedIds: [], past: [], future: [] });
+      useEditorStore.setState({ projectId: null, app: null, selectedIds: [], past: [], future: [], revision: 0, txBaseApp: null, txLabel: null });
     }
 
     lastUserIdRef.current = nextUser?.id ?? null;
@@ -130,8 +131,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (scope !== "others") {
       queryClient.clear();
       useCloudWorkspaceStore.getState().resetForAccountChange();
+      clearPendingAutosave();
       useSession.getState().signOut();
-      useEditorStore.setState({ projectId: null, app: null, selectedIds: [], past: [], future: [] });
+      useEditorStore.setState({ projectId: null, app: null, selectedIds: [], past: [], future: [], revision: 0, txBaseApp: null, txLabel: null });
     }
   };
 

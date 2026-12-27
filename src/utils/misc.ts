@@ -1,5 +1,9 @@
-export const uid = (prefix = "id"): string =>
-  `${prefix}_${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`;
+let uidCounter = 0;
+
+export const uid = (prefix = "id"): string => {
+  uidCounter = (uidCounter + 1) % 1000000;
+  return `${prefix}_${Date.now().toString(36)}_${uidCounter.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+};
 
 export const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));
 
@@ -24,8 +28,14 @@ export const initials = (name: string): string =>
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable ||
-    target.closest(".monaco-editor") !== null;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable ||
+    target.closest(".monaco-editor") !== null ||
+    target.closest(".lostgit-color-picker") !== null
+  );
 }
 
 export function downloadBlob(name: string, blob: Blob): void {

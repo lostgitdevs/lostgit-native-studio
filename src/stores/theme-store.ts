@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { safeGetStorageItem, safeSetStorageItem } from "@/lib/storage/safeStorage";
 
 export type ThemeChoice = "dark" | "light" | "system";
 const KEY = "lostgit-theme";
@@ -16,10 +17,12 @@ interface ThemeState {
   hydrate: () => void;
 }
 
+let mediaListenerBound = false;
+
 export const useThemeStore = create<ThemeState>((set, get) => ({
   theme: "dark",
   setTheme: (theme) => {
-    localStorage.setItem(KEY, theme);
+    safeSetStorageItem(KEY, theme);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const doc = document as Document & {
       startViewTransition?: (cb: () => void) => { finished: Promise<void> };
@@ -39,11 +42,14 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     set({ theme });
   },
   hydrate: () => {
-    const saved = localStorage.getItem(KEY);
+    const saved = safeGetStorageItem(KEY);
     const theme: ThemeChoice = saved === "light" || saved === "system" ? saved : "dark";
     set({ theme });
     apply(theme);
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => apply(get().theme));
+    if (!mediaListenerBound && typeof window !== "undefined") {
+      mediaListenerBound = true;
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => apply(get().theme));
+    }
   },
 }));
 

@@ -13,35 +13,40 @@ import {
 } from "@dnd-kit/core";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { HexColorPicker } from "react-colorful";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppWindow,
   ArrowDown,
   ArrowUp,
   Box,
+  ChevronDown,
   ChevronRight,
   Copy,
   Database,
   Eye,
   EyeOff,
   FolderPlus,
+  Grid,
   Hand,
   Hash,
   ImageIcon,
   Layers,
   Lock,
+  Maximize2,
   MousePointer,
   Palette,
   PanelLeft,
   PanelRight,
+  Pencil,
   Plug,
   Plus,
   RotateCcw,
+  Scissors,
   Search,
   Settings,
   Smartphone,
   Sparkles,
+  Star,
   TabletSmartphone,
   Trash2,
   Ungroup,
@@ -49,35 +54,73 @@ import {
   Upload,
   Webhook,
   Workflow,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { toast } from "sonner";
 import { MobileComponentRenderer } from "@/components/common/app-renderer";
-import { Badge } from "@/components/ui/badge";
+import { ColorPickerField } from "@/components/studio/color-picker-field";
+import { PropertiesInspector } from "@/components/studio/properties-inspector";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { Slider } from "@/components/ui/slider";
-import { Switch } from "@/components/ui/switch";
-import { componentCategories, componentDefs, type ComponentDef } from "@/config/components";
-import { isOverridden, resolveProps, SCREEN_H, SCREEN_W, snapRect } from "@/features/editor/ops";
+import {
+  componentCategories,
+  componentDef,
+  componentDefs,
+  type ComponentDef,
+} from "@/config/components";
+import {
+  clientPointToFrameCoords,
+  computeResizeRect,
+  type ResizeHandle,
+} from "@/features/editor/layout";
+import { resolveProps, SCREEN_H, SCREEN_W, snapRect } from "@/features/editor/ops";
 import { buildComponentTree, flattenTree, isContainerType, type TreeNode } from "@/features/editor/tree";
+import { safeGetStorageItem, safeSetStorageItem } from "@/lib/storage/safeStorage";
 import { cn } from "@/lib/utils";
 import { useAssetsStore } from "@/stores/assets-store";
-import { useAIStore } from "@/stores/ai-store";
-import { type InspectorTab, type LeftRailTool, useEditorStore } from "@/stores/editor-store";
-import type { ActionEvent, AppComponent, BindingKind, ComponentType, Platform, PropKey } from "@/types";
-import { isTypingTarget } from "@/utils/misc";
+import { type LeftRailTool, useEditorStore } from "@/stores/editor-store";
+import type { AppComponent, ComponentProps, ComponentType, Platform } from "@/types";
+import { clamp, isTypingTarget } from "@/utils/misc";
+
+type InteractionMode =
+  | "idle"
+  | "selecting"
+  | "dragging"
+  | "resizing"
+  | "panning"
+  | "editingText"
+  | "marqueeSelecting";
+
+const FAVORITE_COMPS_KEY = "lostgit-fav-components";
+const RECENT_COMPS_KEY = "lostgit-recent-components";
+const PANEL_PREFS_KEY = "lostgit-panel-prefs";
+
+const RESIZE_HANDLES: { id: ResizeHandle; className: string; cursor: string }[] = [
+  { id: "nw", className: "-top-1.5 -left-1.5", cursor: "cursor-nwse-resize" },
+  { id: "n", className: "-top-1.5 left-1/2 -translate-x-1/2", cursor: "cursor-ns-resize" },
+  { id: "ne", className: "-top-1.5 -right-1.5", cursor: "cursor-nesw-resize" },
+  { id: "e", className: "top-1/2 -right-1.5 -translate-y-1/2", cursor: "cursor-ew-resize" },
+  { id: "se", className: "-bottom-1.5 -right-1.5", cursor: "cursor-nwse-resize" },
+  { id: "s", className: "-bottom-1.5 left-1/2 -translate-x-1/2", cursor: "cursor-ns-resize" },
+  { id: "sw", className: "-bottom-1.5 -left-1.5", cursor: "cursor-nesw-resize" },
+  { id: "w", className: "top-1/2 -left-1.5 -translate-y-1/2", cursor: "cursor-ew-resize" },
+];
+
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 0.85, 1, 1.25, 1.5, 2, 4];
 
 const railTools: { id: LeftRailTool; label: string; icon: typeof MousePointer; route?: string }[] = [
   { id: "select", label: "Select", icon: MousePointer },
@@ -97,9 +140,13 @@ const railTools: { id: LeftRailTool; label: string; icon: typeof MousePointer; r
 
 function DraggablePaletteTile({
   def,
+  isFavorite,
+  onToggleFavorite,
   onQuickAdd,
 }: {
   def: ComponentDef;
+  isFavorite: boolean;
+  onToggleFavorite: (type: ComponentType) => void;
   onQuickAdd: () => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -109,42 +156,87 @@ function DraggablePaletteTile({
   const Icon = def.icon;
 
   return (
-    <button
-      ref={setNodeRef}
-      type="button"
-      {...listeners}
-      {...attributes}
-      onClick={onQuickAdd}
-      className={cn(
-        "p-2 rounded-lg border border-border bg-card hover:bg-hover hover:border-primary/40 text-left flex flex-col gap-1.5 transition-colors cursor-grab active:cursor-grabbing",
-        isDragging && "opacity-45",
-      )}
-      title={`Click or drag to add ${def.label}`}
-    >
-      <Icon className="h-3.5 w-3.5 text-primary" />
-      <span className="text-[11px] font-medium truncate w-full">{def.label}</span>
-    </button>
+    <div className="relative group">
+      <button
+        ref={setNodeRef}
+        type="button"
+        {...listeners}
+        {...attributes}
+        onClick={onQuickAdd}
+        className={cn(
+          "w-full p-2.5 rounded-lg border border-border bg-card hover:bg-hover hover:border-primary/40 text-left flex flex-col gap-1.5 transition-colors cursor-grab active:cursor-grabbing",
+          isDragging && "opacity-45",
+        )}
+        title={`Click to add ${def.label} or drag onto screen`}
+      >
+        <Icon className="h-3.5 w-3.5 text-primary" />
+        <span className="text-[11px] font-medium truncate w-full pr-3">{def.label}</span>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleFavorite(def.type);
+        }}
+        className={cn(
+          "absolute top-1.5 right-1.5 p-0.5 rounded transition-opacity",
+          isFavorite ? "opacity-100 text-amber-400" : "opacity-0 group-hover:opacity-70 text-muted-foreground hover:text-amber-400",
+        )}
+        title={isFavorite ? "Remove favorite" : "Favorite component"}
+        aria-label={`Toggle favorite ${def.label}`}
+      >
+        <Star className={cn("h-3 w-3", isFavorite && "fill-amber-400")} />
+      </button>
+    </div>
   );
 }
 
-function DroppableFrame({
+function DroppableContainerOverlay({
   id,
   children,
-  className,
-  style,
-  onClick,
 }: {
   id: string;
   children: React.ReactNode;
-  className?: string;
-  style?: React.CSSProperties;
-  onClick?: () => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id });
   return (
     <div
       ref={setNodeRef}
-      onClick={onClick}
+      className={cn("w-full h-full", isOver && "ring-2 ring-primary/80 rounded-lg")}
+    >
+      {children}
+    </div>
+  );
+}
+
+function DroppableFrame({
+  id,
+  frameRef,
+  children,
+  className,
+  style,
+  onPointerDown,
+}: {
+  id: string;
+  frameRef: (el: HTMLDivElement | null) => void;
+  children: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+  const mergedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      setNodeRef(node);
+      frameRef(node);
+    },
+    [setNodeRef, frameRef],
+  );
+
+  return (
+    <div
+      ref={mergedRef}
+      onPointerDown={onPointerDown}
       style={style}
       className={cn(className, isOver && "ring-2 ring-primary ring-offset-2 ring-offset-background")}
     >
@@ -157,70 +249,116 @@ export function VisualBuilder() {
   const params = useParams<{ projectId: string }>();
   const projectId = params?.projectId ?? "";
 
-  const {
-    app,
-    activeScreenId,
-    selectedIds,
-    platformView,
-    editScope,
-    activeTool,
-    inspectorTab,
-    zoom,
-    orientation,
-    devicePreset,
-    snapToGrid,
-    gridSize,
-    past,
-    setActiveScreen,
-    selectComponent,
-    setEditScope,
-    setActiveTool,
-    setInspectorTab,
-    setZoom,
-    setOrientation,
-    setDevicePreset,
-    setSnapToGrid,
-    setAiDrawerOpen,
-    beginTransaction,
-    commitTransaction,
-    addComponent,
-    addScreen,
-    deleteScreen,
-    updateComponentProps,
-    updateComponentMeta,
-    reparent,
-    groupSelected,
-    ungroupSelected,
-    setComponentAction,
-    setComponentBinding,
-    resetComponentOverride,
-    clearComponentOverrides,
-    copyComponentStyle,
-    deleteSelected,
-    duplicateSelected,
-    copySelected,
-    pasteClipboard,
-    reorderLayer,
-    updateTheme,
-    addVariable,
-  } = useEditorStore();
+  const app = useEditorStore((s) => s.app);
+  const activeScreenId = useEditorStore((s) => s.activeScreenId);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const platformView = useEditorStore((s) => s.platformView);
+  const editScope = useEditorStore((s) => s.editScope);
+  const activeTool = useEditorStore((s) => s.activeTool);
+  const inspectorTab = useEditorStore((s) => s.inspectorTab);
+  const zoom = useEditorStore((s) => s.zoom);
+  const orientation = useEditorStore((s) => s.orientation);
+  const devicePreset = useEditorStore((s) => s.devicePreset);
+  const snapToGrid = useEditorStore((s) => s.snapToGrid);
+  const gridSize = useEditorStore((s) => s.gridSize);
+  const pastCount = useEditorStore((s) => s.past.length);
+  const recentHistory = useEditorStore((s) => s.past);
 
-  const { assets, loaded: assetsLoaded, loadAssets, uploadAsset, removeAsset } = useAssetsStore();
+  const setActiveScreen = useEditorStore((s) => s.setActiveScreen);
+  const selectComponent = useEditorStore((s) => s.selectComponent);
+  const setEditScope = useEditorStore((s) => s.setEditScope);
+  const setActiveTool = useEditorStore((s) => s.setActiveTool);
+  const setInspectorTab = useEditorStore((s) => s.setInspectorTab);
+  const setZoom = useEditorStore((s) => s.setZoom);
+  const setOrientation = useEditorStore((s) => s.setOrientation);
+  const setDevicePreset = useEditorStore((s) => s.setDevicePreset);
+  const setSnapToGrid = useEditorStore((s) => s.setSnapToGrid);
+  const setAiDrawerOpen = useEditorStore((s) => s.setAiDrawerOpen);
+  const beginTransaction = useEditorStore((s) => s.beginTransaction);
+  const commitTransaction = useEditorStore((s) => s.commitTransaction);
+  const addComponent = useEditorStore((s) => s.addComponent);
+  const addScreen = useEditorStore((s) => s.addScreen);
+  const deleteScreen = useEditorStore((s) => s.deleteScreen);
+  const updateComponentProps = useEditorStore((s) => s.updateComponentProps);
+  const updateMultipleComponentProps = useEditorStore((s) => s.updateMultipleComponentProps);
+  const updateComponentMeta = useEditorStore((s) => s.updateComponentMeta);
+  const reparent = useEditorStore((s) => s.reparent);
+  const groupSelected = useEditorStore((s) => s.groupSelected);
+  const ungroupSelected = useEditorStore((s) => s.ungroupSelected);
+  const wrapSelectedIn = useEditorStore((s) => s.wrapSelectedIn);
+  const setComponentAction = useEditorStore((s) => s.setComponentAction);
+  const setComponentBinding = useEditorStore((s) => s.setComponentBinding);
+  const resetComponentOverride = useEditorStore((s) => s.resetComponentOverride);
+  const resetComponentStyles = useEditorStore((s) => s.resetComponentStyles);
+  const clearComponentOverrides = useEditorStore((s) => s.clearComponentOverrides);
+  const copyComponentStyle = useEditorStore((s) => s.copyComponentStyle);
+  const cutSelected = useEditorStore((s) => s.cutSelected);
+  const deleteSelected = useEditorStore((s) => s.deleteSelected);
+  const duplicateSelected = useEditorStore((s) => s.duplicateSelected);
+  const copySelected = useEditorStore((s) => s.copySelected);
+  const pasteClipboard = useEditorStore((s) => s.pasteClipboard);
+  const reorderLayer = useEditorStore((s) => s.reorderLayer);
+  const updateTheme = useEditorStore((s) => s.updateTheme);
+  const addVariable = useEditorStore((s) => s.addVariable);
+
+  const assets = useAssetsStore((s) => s.assets);
+  const assetsLoaded = useAssetsStore((s) => s.loaded);
+  const loadAssets = useAssetsStore((s) => s.loadAssets);
+  const uploadAsset = useAssetsStore((s) => s.uploadAsset);
+  const removeAsset = useAssetsStore((s) => s.removeAsset);
   const assetInputRef = useRef<HTMLInputElement | null>(null);
 
   const [compSearch, setCompSearch] = useState("");
+  const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
+  const [favoriteTypes, setFavoriteTypes] = useState<ComponentType[]>(() => {
+    try {
+      const saved = safeGetStorageItem(FAVORITE_COMPS_KEY);
+      return saved ? (JSON.parse(saved) as ComponentType[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recentTypes, setRecentTypes] = useState<ComponentType[]>(() => {
+    try {
+      const saved = safeGetStorageItem(RECENT_COMPS_KEY);
+      return saved ? (JSON.parse(saved) as ComponentType[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [newScreenName, setNewScreenName] = useState("");
   const [varName, setVarName] = useState("");
   const [varValue, setVarValue] = useState("");
   const [guides, setGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
+  const [showGrid, setShowGrid] = useState(true);
   const [mobilePanel, setMobilePanel] = useState<"canvas" | "library" | "inspector">("canvas");
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = safeGetStorageItem(PANEL_PREFS_KEY);
+      return saved ? Boolean((JSON.parse(saved) as { leftCollapsed?: boolean }).leftCollapsed) : false;
+    } catch {
+      return false;
+    }
+  });
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = safeGetStorageItem(PANEL_PREFS_KEY);
+      return saved ? Boolean((JSON.parse(saved) as { rightCollapsed?: boolean }).rightCollapsed) : false;
+    } catch {
+      return false;
+    }
+  });
   const [panMode, setPanMode] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [editingTextVal, setEditingTextVal] = useState("");
   const [activeDndLabel, setActiveDndLabel] = useState<string | null>(null);
+  const [liveResizeSize, setLiveResizeSize] = useState<{ id: string; w: number; h: number } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ platform: Platform; x: number; y: number; w: number; h: number } | null>(null);
+
+  const interactionModeRef = useRef<InteractionMode>("idle");
+  const frameRefs = useRef<Record<Platform, HTMLDivElement | null>>({ android: null, ios: null });
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -228,18 +366,9 @@ export function VisualBuilder() {
     }),
   );
 
-  const dragStartRef = useRef<{
-    id: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    mode: "move" | "resize";
-    origW: number;
-    origH: number;
-  } | null>(null);
-
-  const panStartRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  useEffect(() => {
+    safeSetStorageItem(PANEL_PREFS_KEY, JSON.stringify({ leftCollapsed, rightCollapsed }));
+  }, [leftCollapsed, rightCollapsed]);
 
   useEffect(() => {
     if (!assetsLoaded) {
@@ -247,32 +376,117 @@ export function VisualBuilder() {
     }
   }, [assetsLoaded, loadAssets]);
 
-  // Arrow-key nudge & Ctrl+G group shortcut
+  const recordRecentType = useCallback((type: ComponentType) => {
+    setRecentTypes((prev) => {
+      const next = [type, ...prev.filter((t) => t !== type)].slice(0, 4);
+      safeSetStorageItem(RECENT_COMPS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const toggleFavoriteType = useCallback((type: ComponentType) => {
+    setFavoriteTypes((prev) => {
+      const next = prev.includes(type) ? prev.filter((t) => t !== type) : [type, ...prev];
+      safeSetStorageItem(FAVORITE_COMPS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  // Space-to-pan, Arrow-key 1px / Shift+Arrow 10px nudge, F fit, Enter edit, Esc hierarchy
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target) || !app || !activeScreenId) return;
+      if (isTypingTarget(e.target)) return;
+      if (e.code === "Space" && !spacePressed) {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+      if (!app || !activeScreenId) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") {
         e.preventDefault();
         if (e.shiftKey) ungroupSelected();
         else groupSelected();
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "x") {
+        e.preventDefault();
+        cutSelected();
+        return;
+      }
+      if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setZoom(0.85);
+        setPanOffset({ x: 0, y: 0 });
+        return;
+      }
       if (selectedIds.length === 0) return;
-      if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+
       const scr = app.screens.find((s) => s.id === activeScreenId);
       const target = scr?.components.find((c) => c.id === selectedIds[0]);
-      if (!target || target.locked) return;
+      if (!target) return;
+
+      if (e.key === "Enter" && !e.shiftKey) {
+        const isEditable =
+          target.type === "text" ||
+          target.type === "heading" ||
+          target.type === "button" ||
+          target.type === "appbar" ||
+          target.type === "payment";
+        if (isEditable && !target.locked) {
+          e.preventDefault();
+          const rp = resolveProps(target, editScope === "ios" ? "ios" : "android");
+          setEditingTextId(target.id);
+          setEditingTextVal(rp.text ?? target.name);
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (target.parentId) selectComponent(target.parentId);
+        else selectComponent(null);
+        return;
+      }
+
+      if (target.locked) return;
+      if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
       e.preventDefault();
-      const step = e.shiftKey ? 8 : 1;
-      const rp = resolveProps(target, editScope === "ios" ? "ios" : "android");
-      if (e.key === "ArrowUp") updateComponentProps(target.id, { y: rp.y - step });
-      if (e.key === "ArrowDown") updateComponentProps(target.id, { y: rp.y + step });
-      if (e.key === "ArrowLeft") updateComponentProps(target.id, { x: rp.x - step });
-      if (e.key === "ArrowRight") updateComponentProps(target.id, { x: rp.x + step });
+      const step = e.shiftKey ? 10 : 1;
+      const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+      const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+      const plat: Platform = editScope === "ios" ? "ios" : "android";
+      const updates: { id: string; patch: Partial<ComponentProps> }[] = [];
+      for (const sid of selectedIds) {
+        const cmp = scr?.components.find((c) => c.id === sid);
+        if (!cmp || cmp.locked) continue;
+        const rp = resolveProps(cmp, plat);
+        updates.push({ id: cmp.id, patch: { x: rp.x + dx, y: rp.y + dy } });
+      }
+      updateMultipleComponentProps(updates);
     };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePressed(false);
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [app, activeScreenId, selectedIds, editScope, updateComponentProps, groupSelected, ungroupSelected]);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [
+    app,
+    activeScreenId,
+    selectedIds,
+    editScope,
+    spacePressed,
+    updateMultipleComponentProps,
+    groupSelected,
+    ungroupSelected,
+    cutSelected,
+    selectComponent,
+    setZoom,
+  ]);
 
   if (!app) {
     return (
@@ -286,7 +500,8 @@ export function VisualBuilder() {
   const components = screen?.components ?? [];
   const treeNodes = buildComponentTree(components);
   const flatTree = flattenTree(treeNodes);
-  const selected = components.find((c) => c.id === selectedIds[0]) ?? null;
+  const selectedComponents = components.filter((c) => selectedIds.includes(c.id));
+  const selected = selectedComponents[0] ?? null;
 
   const frameW = devicePreset === "tablet" ? 540 : orientation === "landscape" ? SCREEN_H : SCREEN_W;
   const frameH = devicePreset === "tablet" ? 720 : orientation === "landscape" ? SCREEN_W : SCREEN_H;
@@ -299,74 +514,269 @@ export function VisualBuilder() {
   const handleDndEnd = (e: DragEndEvent) => {
     setActiveDndLabel(null);
     const data = e.active.data.current as { kind?: string; type?: ComponentType } | undefined;
-    if (data?.kind === "palette" && data.type && e.over) {
-      const overId = String(e.over.id);
-      const isFrameDrop = overId === "frame-android" || overId === "frame-ios";
-      const parentId = overId.startsWith("container:") ? overId.replace("container:", "") : null;
-      const offset = (components.length % 5) * 44;
-      addComponent(data.type, isFrameDrop ? { x: 24, y: 84 + offset } : { x: 8, y: 8 }, parentId);
-      toast.success(`Placed ${data.type}`);
+    if (data?.kind !== "palette" || !data.type || !e.over) return;
+
+    const overId = String(e.over.id);
+    const def = componentDef(data.type);
+
+    if (overId.startsWith("container:")) {
+      const parentId = overId.replace("container:", "");
+      const created = addComponent(data.type, { x: 8, y: 8 }, parentId);
+      if (created) {
+        recordRecentType(data.type);
+        toast.success(`Added ${def.label} inside container`);
+      }
+      return;
+    }
+
+    const targetPlatform: Platform = overId === "frame-ios" ? "ios" : "android";
+    const frameEl = frameRefs.current[targetPlatform];
+    const translated = e.active.rect.current.translated;
+    let exactAt: { x: number; y: number } | undefined;
+
+    if (frameEl && translated) {
+      const frameRect = frameEl.getBoundingClientRect();
+      const centerClientX = translated.left + translated.width / 2;
+      const centerClientY = translated.top + translated.height / 2;
+      const logical = clientPointToFrameCoords({
+        clientX: centerClientX,
+        clientY: centerClientY,
+        frameRect,
+        zoom,
+      });
+      exactAt = {
+        x: clamp(logical.x - Math.round(def.w / 2), 8, Math.max(8, frameW - def.w - 8)),
+        y: clamp(logical.y - Math.round(def.h / 2), 8, Math.max(8, frameH - def.h - 8)),
+      };
+    }
+
+    const created = addComponent(data.type, exactAt, null);
+    if (created) {
+      recordRecentType(data.type);
+      toast.success(`Placed ${def.label}`);
     }
   };
 
   const startPointerDrag = (
-    e: React.PointerEvent,
+    e: React.PointerEvent<HTMLElement>,
     cmp: AppComponent,
     mode: "move" | "resize",
+    handle: ResizeHandle = "se",
   ) => {
-    if (panMode || cmp.locked || editingTextId === cmp.id) return;
+    if (panMode || spacePressed || e.button === 1 || cmp.locked || editingTextId === cmp.id) return;
+    if (interactionModeRef.current !== "idle") return;
     e.stopPropagation();
-    selectComponent(cmp.id, e.shiftKey);
-    beginTransaction(mode === "move" ? `Move ${cmp.name}` : `Resize ${cmp.name}`);
 
-    const resolved = resolveProps(cmp, editScope === "ios" ? "ios" : "android");
-    dragStartRef.current = {
-      id: cmp.id,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: resolved.x,
-      origY: resolved.y,
-      origW: resolved.w,
-      origH: resolved.h,
-      mode,
+    const plat: Platform = editScope === "ios" ? "ios" : "android";
+    const activeSel = selectedIds.includes(cmp.id) ? selectedIds : e.shiftKey ? [...selectedIds, cmp.id] : [cmp.id];
+    selectComponent(cmp.id, e.shiftKey);
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origTargets = activeSel
+      .map((sid) => components.find((c) => c.id === sid))
+      .filter((c): c is AppComponent => Boolean(c) && !c!.locked)
+      .map((c) => {
+        const rp = resolveProps(c, plat);
+        return { cmp: c, rect: { x: rp.x, y: rp.y, w: rp.w, h: rp.h }, minW: rp.minW, minH: rp.minH, maxW: rp.maxW, maxH: rp.maxH, aspect: rp.aspectRatioLocked };
+      });
+
+    if (origTargets.length === 0) return;
+
+    const primaryOrig = origTargets[0]!;
+    const targetParent = cmp.parentId ? components.find((p) => p.id === cmp.parentId) : null;
+    const parentAutoLayout =
+      targetParent &&
+      (targetParent.props.autoLayout === "horizontal" || targetParent.props.autoLayout === "vertical");
+
+    let txStarted = false;
+    let lastReorderedStep = 0;
+    const pointerTarget = e.currentTarget;
+    try {
+      pointerTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Safe fallback in non-browser JSDOM
+    }
+
+    interactionModeRef.current = mode === "move" ? "selecting" : "resizing";
+
+    const cleanup = () => {
+      if (txStarted) {
+        commitTransaction();
+        txStarted = false;
+      }
+      interactionModeRef.current = "idle";
+      setGuides({ v: [], h: [] });
+      setLiveResizeSize(null);
+      try {
+        if (pointerTarget.hasPointerCapture(e.pointerId)) {
+          pointerTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore in tests
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
     };
 
     const onMove = (ev: PointerEvent) => {
-      const d = dragStartRef.current;
-      if (!d) return;
-      const dx = (ev.clientX - d.startX) / zoom;
-      const dy = (ev.clientY - d.startY) / zoom;
-      if (d.mode === "move") {
-        const raw = { x: d.origX + dx, y: d.origY + dy, w: d.origW, h: d.origH };
-        if (snapToGrid) {
+      const dx = (ev.clientX - startX) / Math.max(0.1, zoom);
+      const dy = (ev.clientY - startY) / Math.max(0.1, zoom);
+
+      if (mode === "move" && !txStarted) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+        interactionModeRef.current = "dragging";
+        beginTransaction(activeSel.length > 1 ? `Move ${activeSel.length} items` : `Move ${cmp.name}`);
+        txStarted = true;
+      } else if (mode === "resize" && !txStarted) {
+        beginTransaction(`Resize ${cmp.name}`);
+        txStarted = true;
+      }
+
+      if (mode === "move") {
+        // Inside an auto-layout container, dragging reorders child index cleanly
+        if (parentAutoLayout && targetParent) {
+          const isHoriz = targetParent.props.autoLayout === "horizontal";
+          const axisDelta = isHoriz ? dx : dy;
+          const stepIdx = Math.trunc(axisDelta / 36);
+          if (stepIdx !== lastReorderedStep) {
+            reorderLayer(cmp.id, stepIdx > lastReorderedStep ? "up" : "down");
+            lastReorderedStep = stepIdx;
+          }
+          return;
+        }
+
+        const allowSnap = snapToGrid && !ev.altKey;
+        if (origTargets.length === 1 && allowSnap) {
+          const raw = {
+            x: primaryOrig.rect.x + dx,
+            y: primaryOrig.rect.y + dy,
+            w: primaryOrig.rect.w,
+            h: primaryOrig.rect.h,
+          };
           const others = components
-            .filter((o) => o.id !== d.id)
+            .filter((o) => o.id !== cmp.id && o.parentId === cmp.parentId)
             .map((o) => {
-              const rp = resolveProps(o, "android");
+              const rp = resolveProps(o, plat);
               return { x: rp.x, y: rp.y, w: rp.w, h: rp.h };
             });
           const snapped = snapRect(raw, others, gridSize);
           setGuides(snapped.guides);
-          updateComponentProps(d.id, { x: snapped.x, y: snapped.y }, false);
+          updateComponentProps(cmp.id, { x: snapped.x, y: snapped.y }, false);
         } else {
-          updateComponentProps(d.id, { x: Math.round(raw.x), y: Math.round(raw.y) }, false);
+          setGuides({ v: [], h: [] });
+          updateMultipleComponentProps(
+            origTargets.map((t) => ({
+              id: t.cmp.id,
+              patch: {
+                x: Math.round(t.rect.x + dx),
+                y: Math.round(t.rect.y + dy),
+              },
+            })),
+            false,
+          );
         }
       } else {
+        const nextRect = computeResizeRect({
+          handle,
+          orig: primaryOrig.rect,
+          dx,
+          dy,
+          keepAspect: Boolean(ev.shiftKey || primaryOrig.aspect),
+          fromCenter: ev.altKey,
+          minW: primaryOrig.minW ?? 20,
+          minH: primaryOrig.minH ?? 16,
+          maxW: primaryOrig.maxW ?? 1200,
+          maxH: primaryOrig.maxH ?? 2000,
+        });
+        setLiveResizeSize({ id: cmp.id, w: nextRect.w, h: nextRect.h });
         updateComponentProps(
-          d.id,
-          {
-            w: Math.max(24, Math.round(d.origW + dx)),
-            h: Math.max(20, Math.round(d.origH + dy)),
-          },
+          cmp.id,
+          { x: nextRect.x, y: nextRect.y, w: nextRect.w, h: nextRect.h, responsive: "fixed" },
           false,
         );
       }
     };
 
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
+  const handleCanvasBackdropPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const isMiddle = e.button === 1;
+    if (!panMode && !spacePressed && !isMiddle) return;
+    e.preventDefault();
+    interactionModeRef.current = "panning";
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { ...panOffset };
+    const onMove = (ev: PointerEvent) => {
+      setPanOffset({ x: orig.x + (ev.clientX - startX), y: orig.y + (ev.clientY - startY) });
+    };
     const onUp = () => {
-      dragStartRef.current = null;
-      setGuides({ v: [], h: [] });
-      commitTransaction();
+      interactionModeRef.current = "idle";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const handleFrameEmptyPointerDown = (e: React.PointerEvent<HTMLDivElement>, platform: Platform) => {
+    if (panMode || spacePressed || e.button !== 0 || interactionModeRef.current !== "idle") return;
+    const frameEl = frameRefs.current[platform];
+    if (!frameEl) return;
+
+    e.stopPropagation();
+    interactionModeRef.current = "marqueeSelecting";
+    const frameRect = frameEl.getBoundingClientRect();
+    const startPt = clientPointToFrameCoords({ clientX: e.clientX, clientY: e.clientY, frameRect, zoom });
+    let dragged = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4 && !dragged) return;
+      dragged = true;
+      const curPt = clientPointToFrameCoords({ clientX: ev.clientX, clientY: ev.clientY, frameRect, zoom });
+      setMarqueeRect({
+        platform,
+        x: Math.min(startPt.x, curPt.x),
+        y: Math.min(startPt.y, curPt.y),
+        w: Math.abs(curPt.x - startPt.x),
+        h: Math.abs(curPt.y - startPt.y),
+      });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      interactionModeRef.current = "idle";
+      if (!dragged) {
+        selectComponent(null);
+      } else {
+        const curPt = clientPointToFrameCoords({ clientX: ev.clientX, clientY: ev.clientY, frameRect, zoom });
+        const box = {
+          x: Math.min(startPt.x, curPt.x),
+          y: Math.min(startPt.y, curPt.y),
+          w: Math.abs(curPt.x - startPt.x),
+          h: Math.abs(curPt.y - startPt.y),
+        };
+        const hits = components
+          .filter((c) => c.parentId === null && !c.props.hidden)
+          .filter((c) => {
+            const rp = resolveProps(c, platform);
+            return !(
+              rp.x + rp.w < box.x ||
+              box.x + box.w < rp.x ||
+              rp.y + rp.h < box.y ||
+              box.y + box.h < rp.y
+            );
+          })
+          .map((c) => c.id);
+        useEditorStore.setState({ selectedIds: hits });
+      }
+      setMarqueeRect(null);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
@@ -375,21 +785,12 @@ export function VisualBuilder() {
     window.addEventListener("pointerup", onUp);
   };
 
-  const startCanvasPan = (e: React.PointerEvent) => {
-    if (!panMode) return;
-    panStartRef.current = { startX: e.clientX, startY: e.clientY, origX: panOffset.x, origY: panOffset.y };
-    const onMove = (ev: PointerEvent) => {
-      const p = panStartRef.current;
-      if (!p) return;
-      setPanOffset({ x: p.origX + (ev.clientX - p.startX), y: p.origY + (ev.clientY - p.startY) });
-    };
-    const onUp = () => {
-      panStartRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom(zoom + delta);
+    }
   };
 
   const renderCanvasNode = (node: TreeNode, platform: Platform, inFlowParent: boolean): React.ReactNode => {
@@ -406,7 +807,9 @@ export function VisualBuilder() {
       cmp.type === "appbar" ||
       cmp.type === "payment";
 
-    const parentHasAutoLayout = isContainerType(cmp.type) && (rp.autoLayout === "horizontal" || rp.autoLayout === "vertical" || cmp.type === "grid");
+    const parentHasAutoLayout =
+      isContainerType(cmp.type) &&
+      (rp.autoLayout === "horizontal" || rp.autoLayout === "vertical" || rp.autoLayout === "grid" || cmp.type === "grid");
 
     const childElements = node.children.map((ch) => renderCanvasNode(ch, platform, parentHasAutoLayout));
 
@@ -425,13 +828,23 @@ export function VisualBuilder() {
           height: rp.h,
         };
 
+    const renderedInner = (
+      <MobileComponentRenderer
+        component={cmp}
+        platform={platform}
+        primaryColor={app.theme.primary}
+        showEditorPlaceholders
+        childrenContent={childElements}
+      />
+    );
+
     return (
       <ContextMenu key={cmp.id}>
         <ContextMenuTrigger asChild>
           <div
             onPointerDown={(e) => startPointerDrag(e, cmp, "move")}
             onClick={(e) => {
-              if (panMode) return;
+              if (panMode || spacePressed) return;
               e.stopPropagation();
               selectComponent(cmp.id, e.shiftKey);
             }}
@@ -443,9 +856,9 @@ export function VisualBuilder() {
             }}
             style={stylePos}
             className={cn(
-              "group",
-              panMode ? "cursor-grab" : "cursor-move",
-              isSel && "ring-2 ring-primary ring-offset-1 ring-offset-transparent z-20",
+              "group select-none",
+              panMode || spacePressed ? "cursor-grab" : cmp.locked ? "cursor-not-allowed" : "cursor-move",
+              isSel && "ring-2 ring-[#A78BFA] ring-offset-1 ring-offset-transparent z-20",
             )}
           >
             {editingTextId === cmp.id ? (
@@ -466,36 +879,77 @@ export function VisualBuilder() {
                 autoFocus
                 className="w-full h-full px-2 text-xs bg-background text-foreground border border-primary rounded outline-none"
               />
+            ) : isContainerType(cmp.type) ? (
+              <DroppableContainerOverlay id={`container:${cmp.id}`}>
+                {renderedInner}
+              </DroppableContainerOverlay>
             ) : (
-              <MobileComponentRenderer
-                component={cmp}
-                platform={platform}
-                primaryColor={app.theme.primary}
-                childrenContent={childElements}
-              />
+              renderedInner
             )}
 
             {isSel && editingTextId !== cmp.id && (
               <>
-                <div className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9px] font-mono whitespace-nowrap flex items-center gap-1 pointer-events-none">
+                <div className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9px] font-mono tabular-nums whitespace-nowrap flex items-center gap-1 pointer-events-none shadow-sm">
                   <span>{cmp.name}</span>
-                  <span>{rp.w}×{rp.h}</span>
+                  <span>
+                    {liveResizeSize?.id === cmp.id ? `${liveResizeSize.w}×${liveResizeSize.h}` : `${rp.w}×${rp.h}`}
+                  </span>
                   {hasOverride && <span>• {platform}</span>}
                 </div>
-                <div
-                  onPointerDown={(e) => startPointerDrag(e, cmp, "resize")}
-                  className="absolute -bottom-1 -right-1 h-2.5 w-2.5 rounded-xs bg-primary border border-white cursor-nwse-resize"
-                />
+                {!cmp.locked &&
+                  RESIZE_HANDLES.map((h) => (
+                    <div
+                      key={h.id}
+                      onPointerDown={(e) => startPointerDrag(e, cmp, "resize", h.id)}
+                      className={cn(
+                        "absolute h-2.5 w-2.5 rounded-[2px] bg-white border-2 border-primary z-30 shadow-xs",
+                        h.className,
+                        h.cursor,
+                      )}
+                      aria-label={`Resize ${h.id}`}
+                    />
+                  ))}
               </>
             )}
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-48 text-xs">
+        <ContextMenuContent className="w-52 text-xs">
+          {isTextEditable && !cmp.locked && (
+            <ContextMenuItem
+              onClick={() => {
+                setEditingTextId(cmp.id);
+                setEditingTextVal(rp.text ?? cmp.name);
+              }}
+            >
+              <Pencil className="mr-2 h-3.5 w-3.5" /> Edit text
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem
+            onClick={() => {
+              const nextName = window.prompt("Rename component", cmp.name);
+              if (nextName && nextName.trim()) updateComponentMeta(cmp.id, { name: nextName.trim() });
+            }}
+          >
+            Rename
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onClick={copySelected}>Copy</ContextMenuItem>
+          <ContextMenuItem onClick={cutSelected}>
+            <Scissors className="mr-2 h-3.5 w-3.5" /> Cut
+          </ContextMenuItem>
+          <ContextMenuItem onClick={pasteClipboard}>Paste</ContextMenuItem>
           <ContextMenuItem onClick={duplicateSelected}>
             <Copy className="mr-2 h-3.5 w-3.5" /> Duplicate
           </ContextMenuItem>
-          <ContextMenuItem onClick={copySelected}>Copy</ContextMenuItem>
-          <ContextMenuItem onClick={pasteClipboard}>Paste</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>Wrap in layout</ContextMenuSubTrigger>
+            <ContextMenuSubContent className="text-xs">
+              <ContextMenuItem onClick={() => wrapSelectedIn("column")}>Wrap in Column</ContextMenuItem>
+              <ContextMenuItem onClick={() => wrapSelectedIn("row")}>Wrap in Row</ContextMenuItem>
+              <ContextMenuItem onClick={() => wrapSelectedIn("container")}>Wrap in Container</ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
           {selectedIds.length >= 2 && (
             <ContextMenuItem onClick={groupSelected}>
               <FolderPlus className="mr-2 h-3.5 w-3.5" /> Group selection
@@ -507,8 +961,25 @@ export function VisualBuilder() {
             </ContextMenuItem>
           )}
           <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => reorderLayer(cmp.id, "up")}>Bring forward</ContextMenuItem>
-          <ContextMenuItem onClick={() => reorderLayer(cmp.id, "down")}>Send backward</ContextMenuItem>
+          <ContextMenuItem onClick={() => updateComponentMeta(cmp.id, { locked: !cmp.locked })}>
+            {cmp.locked ? <Unlock className="mr-2 h-3.5 w-3.5" /> : <Lock className="mr-2 h-3.5 w-3.5" />}
+            {cmp.locked ? "Unlock" : "Lock"}
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => updateComponentProps(cmp.id, { hidden: true })}>
+            <EyeOff className="mr-2 h-3.5 w-3.5" /> Hide
+          </ContextMenuItem>
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>Arrange layer</ContextMenuSubTrigger>
+            <ContextMenuSubContent className="text-xs">
+              <ContextMenuItem onClick={() => reorderLayer(cmp.id, "front")}>Bring to front</ContextMenuItem>
+              <ContextMenuItem onClick={() => reorderLayer(cmp.id, "up")}>Bring forward</ContextMenuItem>
+              <ContextMenuItem onClick={() => reorderLayer(cmp.id, "down")}>Send backward</ContextMenuItem>
+              <ContextMenuItem onClick={() => reorderLayer(cmp.id, "back")}>Send to back</ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+          <ContextMenuItem onClick={() => resetComponentStyles(cmp.id)}>
+            <RotateCcw className="mr-2 h-3.5 w-3.5" /> Reset styles
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem className="text-destructive" onClick={deleteSelected}>
             <Trash2 className="mr-2 h-3.5 w-3.5" /> Delete
@@ -519,44 +990,94 @@ export function VisualBuilder() {
   };
 
   const renderDeviceFrame = (platform: Platform) => {
-    const label = platform === "android" ? "Android · Material 3" : "iOS · SwiftUI";
+    const isIos = platform === "ios";
+    const label = isIos ? "iOS · SwiftUI" : "Android · Material 3";
+    const isDarkApp = app.theme.mode === "dark";
+
     return (
       <div className="flex flex-col items-center gap-2 shrink-0">
         <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
-          {platform === "android" ? (
-            <Smartphone className="h-3.5 w-3.5 text-android" />
-          ) : (
+          {isIos ? (
             <TabletSmartphone className="h-3.5 w-3.5 text-ios" />
+          ) : (
+            <Smartphone className="h-3.5 w-3.5 text-android" />
           )}
           <span>{label}</span>
-          <span className="text-[10px] opacity-70">{frameW}×{frameH}</span>
+          <span className="text-[10px] opacity-70 tabular-nums">
+            {frameW}×{frameH}
+          </span>
         </div>
 
-        <DroppableFrame
-          id={`frame-${platform}`}
-          onClick={() => {
-            if (!panMode) selectComponent(null);
-          }}
-          style={{ width: frameW, height: frameH }}
+        {/* Dedicated Bezel Frame keeps Status Bar & Dynamic Island outside AppBar y=0 */}
+        <div
           className={cn(
-            "relative border-2 border-border shadow-2xl overflow-hidden transition-colors select-none",
-            platform === "ios" ? "rounded-[34px]" : "rounded-[22px]",
-            app.theme.mode === "dark" ? "app-dark bg-[var(--app-bg)]" : "app-light bg-[var(--app-bg)]",
+            "border-2 border-border shadow-2xl overflow-hidden flex flex-col select-none",
+            isIos ? "rounded-[34px]" : "rounded-[22px]",
+            isDarkApp ? "app-dark bg-[var(--app-bg)]" : "app-light bg-[var(--app-bg)]",
           )}
         >
-          {guides.v.map((vx, i) => (
-            <div key={`v${i}`} style={{ left: vx }} className="absolute inset-y-0 border-l border-primary z-40 pointer-events-none" />
-          ))}
-          {guides.h.map((hy, i) => (
-            <div key={`h${i}`} style={{ top: hy }} className="absolute inset-x-0 border-t border-primary z-40 pointer-events-none" />
-          ))}
-
-          {platform === "ios" && (
-            <div className="absolute top-2 left-1/2 -translate-x-1/2 w-24 h-5 rounded-full bg-black z-30 pointer-events-none" />
+          {/* Non-overlapping Native Status Bar */}
+          {isIos ? (
+            <div className="h-9 px-5 flex items-center justify-between bg-[var(--app-surface)] text-[var(--app-fg)] text-[10px] font-semibold shrink-0 relative border-b border-[var(--app-border)]/40">
+              <span>9:41</span>
+              <div className="w-24 h-5 rounded-full bg-black border border-zinc-800" aria-hidden="true" />
+              <span className="font-mono text-[9px] opacity-75">5G · 100%</span>
+            </div>
+          ) : (
+            <div className="h-6 px-4 flex items-center justify-between bg-[var(--app-surface)] text-[var(--app-fg)] text-[10px] shrink-0 border-b border-[var(--app-border)]/40">
+              <span className="font-medium">12:00</span>
+              <div className="w-2.5 h-2.5 rounded-full bg-black/80 border border-zinc-700" aria-hidden="true" />
+              <span className="font-mono text-[9px] opacity-75">LTE · 100%</span>
+            </div>
           )}
 
-          {treeNodes.map((node) => renderCanvasNode(node, platform, false))}
-        </DroppableFrame>
+          <DroppableFrame
+            id={`frame-${platform}`}
+            frameRef={(el) => {
+              frameRefs.current[platform] = el;
+            }}
+            onPointerDown={(e) => handleFrameEmptyPointerDown(e, platform)}
+            style={{ width: frameW, height: frameH }}
+            className="relative overflow-hidden transition-colors"
+          >
+            {guides.v.map((vx, i) => (
+              <div key={`v${i}`} style={{ left: vx }} className="absolute inset-y-0 border-l border-primary z-40 pointer-events-none" />
+            ))}
+            {guides.h.map((hy, i) => (
+              <div key={`h${i}`} style={{ top: hy }} className="absolute inset-x-0 border-t border-primary z-40 pointer-events-none" />
+            ))}
+
+            {marqueeRect && marqueeRect.platform === platform && (
+              <div
+                style={{
+                  left: marqueeRect.x,
+                  top: marqueeRect.y,
+                  width: marqueeRect.w,
+                  height: marqueeRect.h,
+                }}
+                className="absolute border border-primary bg-primary/15 z-50 pointer-events-none"
+              />
+            )}
+
+            {treeNodes.length === 0 ? (
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
+                <p className="text-xs font-medium text-[var(--app-muted)]">Screen is empty</p>
+                <p className="text-[11px] text-[var(--app-muted)] opacity-75 mt-1">
+                  Click or drag any component from the left library to start building.
+                </p>
+              </div>
+            ) : (
+              treeNodes.map((node) => renderCanvasNode(node, platform, false))
+            )}
+          </DroppableFrame>
+
+          {/* Non-overlapping Home Indicator strip on iOS */}
+          {isIos && (
+            <div className="h-4 flex items-center justify-center bg-[var(--app-bg)] shrink-0">
+              <div className="w-24 h-1 rounded-full bg-[var(--app-fg)]/25" />
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -566,41 +1087,112 @@ export function VisualBuilder() {
       const filtered = componentDefs.filter((d) =>
         compSearch.trim() ? `${d.label} ${d.category}`.toLowerCase().includes(compSearch.toLowerCase()) : true,
       );
+      const favDefs = favoriteTypes.map((t) => componentDefs.find((d) => d.type === t)).filter((d): d is ComponentDef => Boolean(d));
+      const recDefs = recentTypes.map((t) => componentDefs.find((d) => d.type === t)).filter((d): d is ComponentDef => Boolean(d));
+
+      const quickInsertComponent = (type: ComponentType) => {
+        const created = addComponent(type, undefined, null);
+        if (created) {
+          recordRecentType(type);
+          toast.success(`Added ${created.name}`);
+        }
+      };
+
       return (
         <div className="flex flex-col h-full">
           <div className="p-2.5 border-b border-border space-y-2">
-            <div className="eyebrow">Components (40 · DnD Kit)</div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold">Components</span>
+              <span className="text-[10px] font-mono text-muted-foreground">{componentDefs.length} items</span>
+            </div>
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
               <Input
                 value={compSearch}
                 onChange={(e) => setCompSearch(e.target.value)}
-                placeholder="Search or drag..."
-                className="h-7 pl-8 text-xs"
+                placeholder="Search components..."
+                className="h-7 pl-8 pr-7 text-xs"
               />
+              {compSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCompSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label="Clear component search"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto thin-scroll p-2.5 space-y-4">
+          <div className="flex-1 overflow-y-auto thin-scroll p-2.5 space-y-3.5">
+            {!compSearch && favDefs.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-amber-400">Favorites</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {favDefs.map((def) => (
+                    <DraggablePaletteTile
+                      key={`fav-${def.type}`}
+                      def={def}
+                      isFavorite
+                      onToggleFavorite={toggleFavoriteType}
+                      onQuickAdd={() => quickInsertComponent(def.type)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!compSearch && recDefs.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Recently Used</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {recDefs.map((def) => (
+                    <DraggablePaletteTile
+                      key={`rec-${def.type}`}
+                      def={def}
+                      isFavorite={favoriteTypes.includes(def.type)}
+                      onToggleFavorite={toggleFavoriteType}
+                      onQuickAdd={() => quickInsertComponent(def.type)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filtered.length === 0 && (
+              <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                No components match &ldquo;{compSearch}&rdquo;
+              </div>
+            )}
+
             {componentCategories.map((cat) => {
               const items = filtered.filter((i) => i.category === cat);
               if (items.length === 0) return null;
+              const isCatCollapsed = collapsedCats[cat] === true && !compSearch;
               return (
                 <div key={cat} className="space-y-1.5">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">{cat}</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {items.map((def) => (
-                      <DraggablePaletteTile
-                        key={def.type}
-                        def={def}
-                        onQuickAdd={() => {
-                          const containerParent =
-                            selected && isContainerType(selected.type) ? selected.id : null;
-                          addComponent(def.type, undefined, containerParent);
-                          toast.success(`Added ${def.label}`);
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedCats((prev) => ({ ...prev, [cat]: !prev[cat] }))}
+                    className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-muted-foreground hover:text-foreground"
+                  >
+                    <span>{cat} ({items.length})</span>
+                    {isCatCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                  {!isCatCollapsed && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {items.map((def) => (
+                        <DraggablePaletteTile
+                          key={def.type}
+                          def={def}
+                          isFavorite={favoriteTypes.includes(def.type)}
+                          onToggleFavorite={toggleFavoriteType}
+                          onQuickAdd={() => quickInsertComponent(def.type)}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -787,7 +1379,7 @@ export function VisualBuilder() {
                       updateComponentProps(selected.id, { src: a.dataUrl, assetId: a.id });
                       toast.success(`Bound ${a.name} to ${selected.name}`);
                     } else {
-                      addComponent("image", { x: 24, y: 120 }, null, { src: a.dataUrl, assetId: a.id });
+                      addComponent("image", undefined, null, { src: a.dataUrl, assetId: a.id });
                       toast.success(`Inserted ${a.name}`);
                     }
                   }}
@@ -833,32 +1425,19 @@ export function VisualBuilder() {
               ))}
             </div>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs">Primary brand color</Label>
-            <div className="flex gap-2 items-center">
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    className="h-8 w-10 rounded border border-border shrink-0"
-                    style={{ backgroundColor: app.theme.primary }}
-                    aria-label="Pick brand color"
-                  />
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-3">
-                  <HexColorPicker color={app.theme.primary} onChange={(c) => updateTheme({ primary: c })} />
-                </PopoverContent>
-              </Popover>
-              <Input
-                value={app.theme.primary}
-                onChange={(e) => updateTheme({ primary: e.target.value })}
-                className="h-8 font-mono text-xs"
-              />
-            </div>
-          </div>
+          <ColorPickerField
+            label="Primary brand color"
+            value={app.theme.primary}
+            fallbackColor="#8B5CF6"
+            onChangeLive={(next) => {
+              if (next && next !== "transparent") updateTheme({ primary: next });
+            }}
+            onBeginTransaction={beginTransaction}
+            onCommitTransaction={commitTransaction}
+          />
           <div className="pt-2 border-t border-border space-y-1">
-            <div className="eyebrow">Immer Patch History ({past.length})</div>
-            {past.slice(-4).reverse().map((h) => (
+            <div className="eyebrow">History ({pastCount})</div>
+            {recentHistory.slice(-4).reverse().map((h) => (
               <div key={h.id} className="text-[11px] font-mono text-muted-foreground truncate">
                 • {h.label} ({h.patches.length} ops)
               </div>
@@ -913,549 +1492,25 @@ export function VisualBuilder() {
     );
   };
 
-  const renderInspector = () => {
-    if (!selected) {
-      return (
-        <div className="p-4 text-xs text-muted-foreground space-y-2">
-          <div className="eyebrow">Properties</div>
-          <p>Select any component on the Android or iOS canvas to inspect and customize shared or platform-specific properties.</p>
-          <p className="text-[11px] font-mono opacity-80">Tip: Shift+Click to multi-select, Ctrl+G to group, double-click text to edit inline.</p>
-        </div>
-      );
-    }
-
-    const activePlatform: Platform = editScope === "ios" ? "ios" : "android";
-    const resolved = editScope === "shared" ? selected.props : resolveProps(selected, activePlatform);
-
-    const OverrideDot = ({ prop }: { prop: PropKey }) => {
-      if (editScope === "shared") return null;
-      if (!isOverridden(selected, editScope, prop)) return null;
-      return (
-        <button
-          type="button"
-          onClick={() => resetComponentOverride(selected.id, editScope, prop)}
-          title={`Reset ${editScope} override to shared value`}
-          className="inline-flex items-center gap-1 text-[10px] font-mono text-primary hover:underline ml-auto"
-        >
-          <RotateCcw className="h-2.5 w-2.5" /> reset
-        </button>
-      );
-    };
-
-    const ColorField = ({ label, prop, val }: { label: string; prop: "background" | "color"; val: string | undefined }) => (
-      <div className="space-y-1">
-        <div className="flex items-center">
-          <Label className="text-[11px]">{label}</Label>
-          <OverrideDot prop={prop} />
-        </div>
-        <div className="flex gap-1.5 items-center">
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="h-7 w-7 rounded border border-border shrink-0"
-                style={{ backgroundColor: val || "#8B5CF6" }}
-                aria-label={`Pick ${label}`}
-              />
-            </PopoverTrigger>
-            <PopoverContent className="w-auto p-3">
-              <HexColorPicker color={val || "#8B5CF6"} onChange={(hex) => updateComponentProps(selected.id, { [prop]: hex })} />
-            </PopoverContent>
-          </Popover>
-          <Input
-            value={val ?? ""}
-            placeholder="Auto"
-            onChange={(e) => updateComponentProps(selected.id, { [prop]: e.target.value })}
-            className="h-7 text-xs font-mono"
-          />
-        </div>
-      </div>
-    );
-
-    return (
-      <div className="flex flex-col h-full">
-        <div className="p-2.5 border-b border-border bg-subtle space-y-2">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-semibold truncate">{selected.name}</span>
-            <Badge variant="outline" className="text-[10px] font-mono">{selected.type}</Badge>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-background p-0.5 border border-border">
-            {(["shared", "android", "ios"] as const).map((sc) => (
-              <button
-                key={sc}
-                type="button"
-                onClick={() => setEditScope(sc)}
-                className={cn(
-                  "py-1 rounded text-[11px] font-medium capitalize transition-colors",
-                  editScope === sc ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {sc === "ios" ? "iOS" : sc}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 text-[10px] px-2 flex-1"
-              onClick={() => {
-                copyComponentStyle(selected.id, "android", "ios");
-                toast.success("Copied Android overrides to iOS");
-              }}
-            >
-              Android → iOS
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 text-[10px] px-2 flex-1"
-              onClick={() => {
-                copyComponentStyle(selected.id, "ios", "android");
-                toast.success("Copied iOS overrides to Android");
-              }}
-            >
-              iOS → Android
-            </Button>
-          </div>
-        </div>
-
-        <div className="px-2 pt-2 border-b border-border flex gap-1 overflow-x-auto">
-          {(["Design", "Layout", "Actions", "Data", "Advanced"] as InspectorTab[]).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setInspectorTab(tab)}
-              className={cn(
-                "px-2 py-1.5 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap",
-                inspectorTab === tab ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 overflow-y-auto thin-scroll p-3 space-y-3.5 text-xs">
-          <div className="rounded-lg border border-primary/20 bg-primary/5 p-2 space-y-1.5">
-            <div className="text-[10px] font-mono text-primary uppercase">AI Quick Actions</div>
-            <div className="flex flex-wrap gap-1">
-              {[
-                { label: "Improve contrast", prompt: "Improve contrast and accessibility for this component" },
-                { label: "Android 12 / iOS 24", prompt: "Set Android radius to 12 and iOS radius to 24" },
-                { label: "Add spacing", prompt: "Improve spacing and padding on this component" },
-              ].map((qa) => (
-                <button
-                  key={qa.label}
-                  type="button"
-                  onClick={() => {
-                    if (!app) return;
-                    setAiDrawerOpen(true);
-                    void useAIStore.getState().sendPrompt({
-                      prompt: qa.prompt,
-                      projectId: projectId || "prj_atelier",
-                      app,
-                      activeScreenId: screen?.id ?? app.initialScreenId,
-                      selectedIds: [selected.id],
-                    });
-                  }}
-                  className="px-2 py-0.5 rounded border border-primary/30 bg-background text-[10px] hover:bg-primary/10 transition-colors"
-                >
-                  {qa.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {inspectorTab === "Design" && (
-            <>
-              <div className="space-y-1">
-                <Label className="text-[11px]">Component name</Label>
-                <Input
-                  value={selected.name}
-                  onChange={(e) => updateComponentMeta(selected.id, { name: e.target.value })}
-                  className="h-7 text-xs"
-                />
-              </div>
-
-              {(selected.type === "text" ||
-                selected.type === "heading" ||
-                selected.type === "button" ||
-                selected.type === "input" ||
-                selected.type === "appbar" ||
-                selected.type === "payment" ||
-                selected.type === "switch" ||
-                selected.type === "checkbox") && (
-                <div className="space-y-1">
-                  <div className="flex items-center">
-                    <Label className="text-[11px]">Text</Label>
-                    <OverrideDot prop="text" />
-                  </div>
-                  <Input
-                    value={resolved.text ?? ""}
-                    onChange={(e) => updateComponentProps(selected.id, { text: e.target.value })}
-                    className="h-7 text-xs"
-                  />
-                </div>
-              )}
-
-              <ColorField label="Background" prop="background" val={resolved.background} />
-              <ColorField label="Text color" prop="color" val={resolved.color} />
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <div className="flex items-center">
-                    <Label className="text-[11px]">Font size</Label>
-                    <OverrideDot prop="fontSize" />
-                  </div>
-                  <Input
-                    type="number"
-                    value={resolved.fontSize ?? 14}
-                    onChange={(e) => updateComponentProps(selected.id, { fontSize: Number(e.target.value) || 14 })}
-                    className="h-7 text-xs font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center">
-                    <Label className="text-[11px]">Radius</Label>
-                    <OverrideDot prop="radius" />
-                  </div>
-                  <Input
-                    type="number"
-                    value={resolved.radius ?? 12}
-                    onChange={(e) => updateComponentProps(selected.id, { radius: Number(e.target.value) || 0 })}
-                    className="h-7 text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label className="text-[11px]">Opacity ({resolved.opacity ?? 100}%)</Label>
-                  <OverrideDot prop="opacity" />
-                </div>
-                <Slider
-                  value={[resolved.opacity ?? 100]}
-                  min={10}
-                  max={100}
-                  step={5}
-                  onValueChange={([val]) => updateComponentProps(selected.id, { opacity: val ?? 100 })}
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <Label className="text-[11px]">
-                  Hidden {editScope !== "shared" ? `on ${editScope}` : ""}
-                </Label>
-                <Switch
-                  checked={resolved.hidden === true}
-                  onCheckedChange={(v) => updateComponentProps(selected.id, { hidden: v })}
-                />
-              </div>
-            </>
-          )}
-
-          {inspectorTab === "Layout" && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2">
-                {(["x", "y", "w", "h"] as const).map((k) => (
-                  <div key={k} className="space-y-1">
-                    <Label className="text-[11px] uppercase font-mono">{k}</Label>
-                    <Input
-                      type="number"
-                      value={resolved[k]}
-                      onChange={(e) => updateComponentProps(selected.id, { [k]: Number(e.target.value) || 0 })}
-                      className="h-7 text-xs font-mono"
-                    />
-                  </div>
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <Label className="text-[11px]">Padding</Label>
-                  <Input
-                    type="number"
-                    value={resolved.padding ?? 0}
-                    onChange={(e) => updateComponentProps(selected.id, { padding: Number(e.target.value) || 0 })}
-                    className="h-7 text-xs font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px]">Gap</Label>
-                  <Input
-                    type="number"
-                    value={resolved.gap ?? 8}
-                    onChange={(e) => updateComponentProps(selected.id, { gap: Number(e.target.value) || 0 })}
-                    className="h-7 text-xs font-mono"
-                  />
-                </div>
-              </div>
-              {isContainerType(selected.type) && (
-                <div className="space-y-1.5">
-                  <Label className="text-[11px]">Auto layout</Label>
-                  <select
-                    value={resolved.autoLayout ?? "none"}
-                    onChange={(e) =>
-                      updateComponentProps(selected.id, {
-                        autoLayout: e.target.value as "none" | "horizontal" | "vertical",
-                      })
-                    }
-                    className="w-full h-7 rounded border border-border bg-background px-2 text-xs"
-                  >
-                    <option value="none">Free / Absolute</option>
-                    <option value="horizontal">Flex Row (Horizontal)</option>
-                    <option value="vertical">Flex Column (Vertical)</option>
-                  </select>
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <Label className="text-[11px]">Responsive sizing</Label>
-                <select
-                  value={resolved.responsive ?? "fixed"}
-                  onChange={(e) =>
-                    updateComponentProps(selected.id, {
-                      responsive: e.target.value as "fixed" | "fill" | "hug",
-                    })
-                  }
-                  className="w-full h-7 rounded border border-border bg-background px-2 text-xs"
-                >
-                  <option value="fixed">Fixed dimensions</option>
-                  <option value="fill">Fill parent width</option>
-                  <option value="hug">Hug content</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {inspectorTab === "Actions" && (
-            <div className="space-y-3">
-              {(["onClick", "onLongPress", "onChange"] as ActionEvent[]).map((ev) => {
-                const actionObj = selected.actions[ev];
-                const current = actionObj?.type ?? "none";
-                return (
-                  <div key={ev} className="rounded-lg border border-border bg-subtle p-2.5 space-y-2">
-                    <Label className="text-[11px] font-mono">{ev}</Label>
-                    <select
-                      value={current}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === "none") setComponentAction(selected.id, ev, { type: "none" });
-                        if (val === "navigate")
-                          setComponentAction(selected.id, ev, { type: "navigate", screenId: app.screens[0]?.id ?? "" });
-                        if (val === "goBack") setComponentAction(selected.id, ev, { type: "goBack" });
-                        if (val === "setVariable")
-                          setComponentAction(selected.id, ev, {
-                            type: "setVariable",
-                            name: app.variables[0]?.name ?? "cartCount",
-                            operation: "increment",
-                            value: "1",
-                          });
-                        if (val === "workflow")
-                          setComponentAction(selected.id, ev, { type: "workflow", workflowId: "wf_login" });
-                        if (val === "toast")
-                          setComponentAction(selected.id, ev, { type: "toast", message: "Added to bag!" });
-                      }}
-                      className="w-full h-7 rounded-md border border-border bg-background px-2 text-xs"
-                    >
-                      <option value="none">None</option>
-                      <option value="navigate">Navigate to screen</option>
-                      <option value="goBack">Go back</option>
-                      <option value="setVariable">Update variable</option>
-                      <option value="workflow">Trigger workflow</option>
-                      <option value="toast">Show snackbar / toast</option>
-                    </select>
-                    {actionObj?.type === "navigate" && (
-                      <select
-                        value={actionObj.screenId}
-                        onChange={(e) =>
-                          setComponentAction(selected.id, ev, { type: "navigate", screenId: e.target.value })
-                        }
-                        className="w-full h-7 rounded border border-border bg-background px-2 text-xs"
-                      >
-                        {app.screens.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            Target: {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {actionObj?.type === "setVariable" && (
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <Input
-                          value={actionObj.name}
-                          onChange={(e) =>
-                            setComponentAction(selected.id, ev, { ...actionObj, name: e.target.value })
-                          }
-                          placeholder="cartCount"
-                          className="h-7 text-xs font-mono"
-                        />
-                        <select
-                          value={actionObj.operation}
-                          onChange={(e) =>
-                            setComponentAction(selected.id, ev, {
-                              ...actionObj,
-                              operation: e.target.value as "set" | "increment" | "decrement",
-                            })
-                          }
-                          className="h-7 rounded border border-border bg-background px-1.5 text-xs"
-                        >
-                          <option value="increment">+1</option>
-                          <option value="decrement">-1</option>
-                          <option value="set">Set</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {inspectorTab === "Data" && (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label className="text-[11px]">Binding source</Label>
-                <select
-                  value={selected.binding?.kind ?? "static"}
-                  onChange={(e) =>
-                    setComponentBinding(selected.id, {
-                      ...(selected.binding ?? {}),
-                      kind: e.target.value as BindingKind,
-                      value: selected.binding?.value ?? "",
-                    })
-                  }
-                  className="w-full h-7 rounded-md border border-border bg-background px-2 text-xs"
-                >
-                  <option value="static">Static value</option>
-                  <option value="variable">App variable</option>
-                  <option value="database">Customer Database Query</option>
-                  <option value="api">REST / GraphQL Response</option>
-                  <option value="conditional">Conditional / Pipe Expression</option>
-                </select>
-              </div>
-              {(selected.binding?.kind === "database" || selected.binding?.kind === "api") && (
-                <div className="space-y-1.5">
-                  <Label className="text-[11px]">Repeat / Query Source ID</Label>
-                  <select
-                    value={selected.binding?.repeatQueryId ?? selected.binding?.sourceId ?? ""}
-                    onChange={(e) =>
-                      setComponentBinding(selected.id, {
-                        ...(selected.binding ?? { kind: "database", value: "" }),
-                        sourceId: e.target.value || undefined,
-                        repeatQueryId: selected.type === "list" || selected.type === "grid" ? e.target.value || undefined : selected.binding?.repeatQueryId,
-                      })
-                    }
-                    className="w-full h-7 rounded-md border border-border bg-background px-2 text-xs font-mono"
-                  >
-                    <option value="">-- Select query / endpoint --</option>
-                    {(app?.integrations?.queries ?? []).map((q) => (
-                      <option key={q.id} value={q.id}>{q.name} ({q.table})</option>
-                    ))}
-                    {(app?.integrations?.restOperations ?? []).map((r) => (
-                      <option key={r.id} value={r.id}>{r.method} {r.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <Label className="text-[11px]">Binding expression / template</Label>
-                <Input
-                  value={selected.binding?.value ?? ""}
-                  onChange={(e) =>
-                    setComponentBinding(selected.id, {
-                      ...(selected.binding ?? {}),
-                      kind: selected.binding?.kind ?? "variable",
-                      value: e.target.value,
-                    })
-                  }
-                  placeholder="e.g. {{currentItem.price | currency:USD}}"
-                  className="h-7 text-xs font-mono"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-[11px]">Pipe transformation (optional)</Label>
-                <Input
-                  value={selected.binding?.transform ?? ""}
-                  onChange={(e) =>
-                    setComponentBinding(selected.id, {
-                      ...(selected.binding ?? { kind: "variable", value: "" }),
-                      transform: e.target.value || undefined,
-                    })
-                  }
-                  placeholder="currency:USD | uppercase | truncate:24"
-                  className="h-7 text-xs font-mono"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-[11px]">Empty / fallback value</Label>
-                <Input
-                  value={selected.binding?.fallback ?? ""}
-                  onChange={(e) =>
-                    setComponentBinding(selected.id, {
-                      ...(selected.binding ?? { kind: "variable", value: "" }),
-                      fallback: e.target.value || undefined,
-                    })
-                  }
-                  placeholder="Loading..."
-                  className="h-7 text-xs"
-                />
-              </div>
-            </div>
-          )}
-
-          {inspectorTab === "Advanced" && (
-            <div className="space-y-3">
-              <div className="rounded-lg border border-border bg-subtle p-2.5 space-y-1 font-mono text-[11px]">
-                <div>ID: {selected.id}</div>
-                <div>Parent: {selected.parentId ?? "Root"}</div>
-                <div>Android overrides: {Object.keys(selected.overrides.android ?? {}).length}</div>
-                <div>iOS overrides: {Object.keys(selected.overrides.ios ?? {}).length}</div>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full text-xs"
-                onClick={() => {
-                  clearComponentOverrides(selected.id, "android");
-                  clearComponentOverrides(selected.id, "ios");
-                  toast.info("Cleared all platform overrides");
-                }}
-              >
-                Clear all overrides
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                className="w-full text-xs"
-                onClick={deleteSelected}
-              >
-                Delete component
-              </Button>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  };
-
   const CanvasStage = (
     <main
-      onPointerDown={startCanvasPan}
+      onPointerDown={handleCanvasBackdropPointerDown}
+      onWheel={handleCanvasWheel}
       className={cn(
-        "flex-1 min-w-0 min-h-0 relative dot-grid bg-background overflow-auto flex flex-col",
-        panMode && "cursor-grab active:cursor-grabbing",
+        "flex-1 min-w-0 min-h-0 relative bg-[var(--canvas-bg,var(--background))] overflow-auto flex flex-col",
+        showGrid && "dot-grid",
+        (panMode || spacePressed) && "cursor-grab active:cursor-grabbing",
       )}
     >
-      <div className="px-3 py-1.5 border-b border-border/70 bg-background/85 backdrop-blur flex items-center justify-between gap-2 shrink-0 sticky top-0 z-10">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+      <div className="h-11 px-3 border-b border-border/70 bg-surface/90 backdrop-blur flex items-center justify-between gap-2 shrink-0 sticky top-0 z-10">
+        <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll">
           <Button
-            variant="ghost"
+            variant={leftCollapsed ? "ghost" : "secondary"}
             size="icon"
             className="hidden lg:inline-flex h-7 w-7 shrink-0"
             onClick={() => setLeftCollapsed(!leftCollapsed)}
-            title="Toggle left panel"
+            title={leftCollapsed ? "Show left sidebar" : "Hide left sidebar"}
+            aria-label={leftCollapsed ? "Show left sidebar" : "Hide left sidebar"}
           >
             <PanelLeft className="h-3.5 w-3.5" />
           </Button>
@@ -1480,14 +1535,23 @@ export function VisualBuilder() {
             variant={panMode ? "secondary" : "ghost"}
             className="h-7 w-7"
             onClick={() => setPanMode(!panMode)}
-            title="Pan canvas"
+            title="Pan canvas (or hold Space + Drag)"
           >
             <Hand className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant={showGrid ? "secondary" : "ghost"}
+            className="h-7 w-7"
+            onClick={() => setShowGrid(!showGrid)}
+            title="Toggle canvas grid"
+          >
+            <Grid className="h-3.5 w-3.5" />
           </Button>
           <select
             value={devicePreset}
             onChange={(e) => setDevicePreset(e.target.value as "pixel-9" | "iphone-16" | "tablet")}
-            className="h-7 rounded border border-border bg-surface px-2 text-[11px]"
+            className="h-7 rounded border border-border bg-background px-2 text-[11px]"
             aria-label="Device preset"
           >
             <option value="pixel-9">Phone (360×720)</option>
@@ -1507,15 +1571,17 @@ export function VisualBuilder() {
             variant={snapToGrid ? "secondary" : "ghost"}
             className="h-7 text-[11px] px-2"
             onClick={() => setSnapToGrid(!snapToGrid)}
+            title="Hold Alt while dragging to bypass snapping"
           >
             Snap
           </Button>
           <Button
-            variant="ghost"
+            variant={rightCollapsed ? "ghost" : "secondary"}
             size="icon"
             className="hidden lg:inline-flex h-7 w-7 shrink-0"
             onClick={() => setRightCollapsed(!rightCollapsed)}
-            title="Toggle inspector"
+            title={rightCollapsed ? "Show right inspector" : "Hide right inspector"}
+            aria-label={rightCollapsed ? "Show right inspector" : "Hide right inspector"}
           >
             <PanelRight className="h-3.5 w-3.5" />
           </Button>
@@ -1535,11 +1601,25 @@ export function VisualBuilder() {
         </div>
       </div>
 
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-border bg-surface/95 backdrop-blur px-3 py-1 flex items-center gap-2 shadow-lg">
+      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-border bg-surface/95 backdrop-blur px-3 py-1 flex items-center gap-1.5 shadow-lg">
         <button type="button" onClick={() => setZoom(zoom - 0.1)} aria-label="Zoom out" className="p-1 hover:text-primary">
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
-        <span className="text-[11px] font-mono w-10 text-center">{Math.round(zoom * 100)}%</span>
+        <select
+          value={String(zoom)}
+          onChange={(e) => setZoom(Number(e.target.value))}
+          className="bg-transparent text-[11px] font-mono tabular-nums text-center focus:outline-none cursor-pointer"
+          aria-label="Zoom percentage"
+        >
+          {!ZOOM_PRESETS.some((z) => Math.abs(z - zoom) < 0.01) && (
+            <option value={String(zoom)}>{Math.round(zoom * 100)}%</option>
+          )}
+          {ZOOM_PRESETS.map((z) => (
+            <option key={z} value={String(z)} className="bg-surface text-foreground">
+              {Math.round(z * 100)}%
+            </option>
+          ))}
+        </select>
         <button type="button" onClick={() => setZoom(zoom + 0.1)} aria-label="Zoom in" className="p-1 hover:text-primary">
           <ZoomIn className="h-3.5 w-3.5" />
         </button>
@@ -1549,9 +1629,10 @@ export function VisualBuilder() {
             setZoom(0.85);
             setPanOffset({ x: 0, y: 0 });
           }}
-          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-hover"
+          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-hover inline-flex items-center gap-1"
+          title="Fit canvas (F)"
         >
-          Fit
+          <Maximize2 className="h-2.5 w-2.5" /> Fit
         </button>
       </div>
     </main>
@@ -1619,22 +1700,43 @@ export function VisualBuilder() {
             <ResizablePanelGroup orientation="horizontal">
               {!leftCollapsed && (
                 <>
-                  <ResizablePanel defaultSize={20} minSize={14} maxSize={32} className="bg-surface">
+                  <ResizablePanel id="vb-left-panel" defaultSize="20%" minSize="220px" maxSize="34%" className="bg-surface min-w-0">
                     {renderLeftPanelContent()}
                   </ResizablePanel>
                   <ResizableHandle withHandle />
                 </>
               )}
 
-              <ResizablePanel defaultSize={58} minSize={30}>
+              <ResizablePanel id="vb-canvas-panel" minSize="30%" className="min-w-0 flex flex-col">
                 {CanvasStage}
               </ResizablePanel>
 
               {!rightCollapsed && (
                 <>
                   <ResizableHandle withHandle />
-                  <ResizablePanel defaultSize={22} minSize={16} maxSize={36} className="bg-surface">
-                    {renderInspector()}
+                  <ResizablePanel id="vb-right-panel" defaultSize="24%" minSize="260px" maxSize="40%" className="bg-surface min-w-0">
+                    <PropertiesInspector
+                      projectId={projectId}
+                      app={app}
+                      screenId={screen?.id ?? app.initialScreenId}
+                      selectedComponents={selectedComponents}
+                      editScope={editScope}
+                      inspectorTab={inspectorTab}
+                      setEditScope={setEditScope}
+                      setInspectorTab={setInspectorTab}
+                      updateComponentProps={updateComponentProps}
+                      updateMultipleComponentProps={updateMultipleComponentProps}
+                      updateComponentMeta={updateComponentMeta}
+                      resetComponentOverride={resetComponentOverride}
+                      clearComponentOverrides={clearComponentOverrides}
+                      resetComponentStyles={resetComponentStyles}
+                      copyComponentStyle={copyComponentStyle}
+                      setComponentAction={setComponentAction}
+                      setComponentBinding={setComponentBinding}
+                      beginTransaction={beginTransaction}
+                      commitTransaction={commitTransaction}
+                      setAiDrawerOpen={setAiDrawerOpen}
+                    />
                   </ResizablePanel>
                 </>
               )}
@@ -1644,7 +1746,32 @@ export function VisualBuilder() {
           <div className="flex lg:hidden flex-1 min-w-0 min-h-0">
             {mobilePanel === "library" && <aside className="w-full bg-surface">{renderLeftPanelContent()}</aside>}
             {mobilePanel === "canvas" && CanvasStage}
-            {mobilePanel === "inspector" && <aside className="w-full bg-surface">{renderInspector()}</aside>}
+            {mobilePanel === "inspector" && (
+              <aside className="w-full bg-surface">
+                <PropertiesInspector
+                  projectId={projectId}
+                  app={app}
+                  screenId={screen?.id ?? app.initialScreenId}
+                  selectedComponents={selectedComponents}
+                  editScope={editScope}
+                  inspectorTab={inspectorTab}
+                  setEditScope={setEditScope}
+                  setInspectorTab={setInspectorTab}
+                  updateComponentProps={updateComponentProps}
+                  updateMultipleComponentProps={updateMultipleComponentProps}
+                  updateComponentMeta={updateComponentMeta}
+                  resetComponentOverride={resetComponentOverride}
+                  clearComponentOverrides={clearComponentOverrides}
+                  resetComponentStyles={resetComponentStyles}
+                  copyComponentStyle={copyComponentStyle}
+                  setComponentAction={setComponentAction}
+                  setComponentBinding={setComponentBinding}
+                  beginTransaction={beginTransaction}
+                  commitTransaction={commitTransaction}
+                  setAiDrawerOpen={setAiDrawerOpen}
+                />
+              </aside>
+            )}
           </div>
         </div>
       </div>

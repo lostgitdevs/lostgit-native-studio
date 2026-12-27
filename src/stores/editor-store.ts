@@ -1,6 +1,7 @@
 import { applyPatches, enablePatches, type Patch, produceWithPatches } from "immer";
 import { create } from "zustand";
-import { createComponent } from "@/config/components";
+import { componentDef, createComponent } from "@/config/components";
+import { findNonOverlappingPosition } from "@/features/editor/layout";
 import { clearOverrides, copyPlatformStyle, resetOverride, writeProps } from "@/features/editor/ops";
 import {
   deleteSubtree,
@@ -76,6 +77,7 @@ interface EditorState {
   txBaseApp: AppSchema | null;
   txLabel: string | null;
   aiDrawerOpen: boolean;
+  revision: number;
 
   loadProject: (projectId: string, app: AppSchema) => void;
   setActiveScreen: (screenId: string) => void;
@@ -99,20 +101,24 @@ interface EditorState {
   addScreen: (name: string) => Screen | null;
   deleteScreen: (screenId: string) => void;
   updateComponentProps: (id: string, patch: Partial<ComponentProps>, recordHistory?: boolean) => void;
+  updateMultipleComponentProps: (updates: { id: string; patch: Partial<ComponentProps> }[], recordHistory?: boolean) => void;
   updateComponentMeta: (id: string, patch: Partial<Pick<AppComponent, "name" | "locked">>) => void;
   reparent: (id: string, parentId: string | null) => void;
   groupSelected: () => void;
   ungroupSelected: () => void;
+  wrapSelectedIn: (containerType: "column" | "row" | "container") => void;
   setComponentAction: (id: string, event: ActionEvent, action: ComponentAction) => void;
   setComponentBinding: (id: string, binding: DataBinding | null) => void;
   resetComponentOverride: (id: string, platform: Platform, key: PropKey) => void;
+  resetComponentStyles: (id: string) => void;
   clearComponentOverrides: (id: string, platform: Platform) => void;
   copyComponentStyle: (id: string, from: Platform, to: Platform) => void;
+  cutSelected: () => void;
   deleteSelected: () => void;
   duplicateSelected: () => void;
   copySelected: () => void;
   pasteClipboard: () => void;
-  reorderLayer: (id: string, direction: "up" | "down") => void;
+  reorderLayer: (id: string, direction: "up" | "down" | "front" | "back") => void;
   updateTheme: (patch: Partial<AppSchema["theme"]>) => void;
   addVariable: (name: string, type: "string" | "number" | "boolean" | "list", value: string) => void;
   replaceApp: (next: AppSchema, label?: string) => void;
@@ -122,12 +128,22 @@ interface EditorState {
 }
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
-function scheduleAutosave(projectId: string | null, app: AppSchema | null, markDone: (iso: string) => void) {
+
+export function clearPendingAutosave(): void {
+  if (autosaveTimer) {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+}
+
+function scheduleAutosave(projectId: string | null, app: AppSchema | null, markDone: (targetProjectId: string, iso: string) => void) {
   if (!projectId || !app) return;
-  if (autosaveTimer) clearTimeout(autosaveTimer);
+  clearPendingAutosave();
+  const targetProjectId = projectId;
   autosaveTimer = setTimeout(() => {
-    void saveAutosave(projectId, app).then(() => {
-      markDone(new Date().toISOString());
+    autosaveTimer = null;
+    void saveAutosave(targetProjectId, app).then(() => {
+      markDone(targetProjectId, new Date().toISOString());
     });
   }, 450);
 }
@@ -142,8 +158,9 @@ function mutateWithPatches(
   const [nextApp, patches, inversePatches] = produceWithPatches(state.app, recipe);
   if (patches.length === 0) return {};
 
+  const nextRevision = state.revision + 1;
   if (!record || state.txBaseApp) {
-    return { app: nextApp, saveStatus: "unsaved" };
+    return { app: nextApp, revision: nextRevision, saveStatus: "unsaved" };
   }
 
   const entry: HistoryEntry = {
@@ -156,6 +173,7 @@ function mutateWithPatches(
 
   return {
     app: nextApp,
+    revision: nextRevision,
     past: [...state.past.slice(-39), entry],
     future: [],
     saveStatus: "unsaved",
@@ -184,8 +202,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   txBaseApp: null,
   txLabel: null,
   aiDrawerOpen: false,
+  revision: 0,
 
   loadProject: (projectId, app) => {
+    clearPendingAutosave();
     const firstScreen = app.screens.find((s) => s.id === app.initialScreenId) ?? app.screens[0] ?? null;
     set({
       projectId,
@@ -196,6 +216,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       future: [],
       txBaseApp: null,
       txLabel: null,
+      revision: 0,
       saveStatus: "saved",
     });
   },
@@ -218,12 +239,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setEditScope: (editScope) => set({ editScope }),
   setActiveTool: (activeTool) => set({ activeTool }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
-  setZoom: (zoom) => set({ zoom: clamp(zoom, 0.35, 1.6) }),
+  setZoom: (zoom) => set({ zoom: clamp(zoom, 0.25, 4) }),
   setOrientation: (orientation) => set({ orientation }),
   setDevicePreset: (devicePreset) => set({ devicePreset }),
   setSnapToGrid: (snapToGrid) => set({ snapToGrid }),
   setAiDrawerOpen: (aiDrawerOpen) => set({ aiDrawerOpen }),
-  markSaved: () => set({ saveStatus: "saved" }),
+  markSaved: () => set((s) => (s.saveStatus === "saved" ? s : { saveStatus: "saved" })),
 
   beginTransaction: (label) => {
     const { app, txBaseApp } = get();
@@ -263,15 +284,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       past: [...s.past.slice(-39), entry],
       future: [],
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   addComponent: (type, at, parentId = null, extraProps) => {
     const { app, activeScreenId } = get();
     if (!app || !activeScreenId) return null;
     const screen = app.screens.find((s) => s.id === activeScreenId);
-    const offset = (screen?.components.length ?? 0) % 6;
-    const pos = at ?? { x: 24, y: 84 + offset * 48 };
+    const def = componentDef(type);
+    const pos =
+      at ??
+      findNonOverlappingPosition({
+        existing: screen?.components ?? [],
+        w: extraProps?.w ?? def.w,
+        h: extraProps?.h ?? def.h,
+        parentId,
+      });
     const created = createComponent(type, pos);
     created.parentId = parentId;
     if (extraProps) {
@@ -284,7 +314,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
       selectedIds: [created.id],
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
     return created;
   },
 
@@ -303,7 +335,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeScreenId: screen.id,
       selectedIds: [],
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
     return screen;
   },
 
@@ -321,7 +355,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         selectedIds: [],
       };
     });
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   updateComponentProps: (id, patch, recordHistory = true) => {
@@ -340,7 +376,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ),
     );
     if (recordHistory) {
-      scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+      scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
+    }
+  },
+
+  updateMultipleComponentProps: (updates, recordHistory = true) => {
+    const { activeScreenId, editScope } = get();
+    if (!activeScreenId || updates.length === 0) return;
+    const map = new Map(updates.map((u) => [u.id, u.patch]));
+    set((s) =>
+      mutateWithPatches(
+        s,
+        "Move components",
+        (draft) => {
+          const scr = draft.screens.find((x) => x.id === activeScreenId);
+          if (!scr) return;
+          scr.components = scr.components.map((c) => {
+            const patch = map.get(c.id);
+            return patch ? writeProps(c, editScope, patch) : c;
+          });
+        },
+        recordHistory,
+      ),
+    );
+    if (recordHistory) {
+      scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+        set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+      );
     }
   },
 
@@ -354,7 +418,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (cmp) Object.assign(cmp, patch);
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   reparent: (id, parentId) => {
@@ -366,7 +432,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (scr) scr.components = reparentComponent(scr.components, id, parentId);
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   groupSelected: () => {
@@ -383,7 +451,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
       selectedIds: newGroupId ? [newGroupId] : selectedIds,
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   ungroupSelected: () => {
@@ -397,7 +467,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   setComponentAction: (id, event, action) => {
@@ -410,7 +482,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (cmp) cmp.actions[event] = action;
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   setComponentBinding: (id, binding) => {
@@ -423,7 +497,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (cmp) cmp.binding = binding;
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   resetComponentOverride: (id, platform, key) => {
@@ -435,7 +511,73 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (scr) scr.components = scr.components.map((c) => (c.id === id ? resetOverride(c, platform, key) : c));
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
+  },
+
+  resetComponentStyles: (id) => {
+    const { activeScreenId } = get();
+    if (!activeScreenId) return;
+    set((s) =>
+      mutateWithPatches(s, "Reset styles", (draft) => {
+        const scr = draft.screens.find((x) => x.id === activeScreenId);
+        if (!scr) return;
+        scr.components = scr.components.map((c) => {
+          if (c.id !== id) return c;
+          const def = componentDef(c.type);
+          return {
+            ...c,
+            props: {
+              x: c.props.x,
+              y: c.props.y,
+              w: c.props.w,
+              h: c.props.h,
+              text: c.props.text,
+              placeholder: c.props.placeholder,
+              items: c.props.items,
+              active: c.props.active,
+              ...def.props,
+            },
+            overrides: {},
+          };
+        });
+      }),
+    );
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
+  },
+
+  wrapSelectedIn: (containerType) => {
+    const { activeScreenId, selectedIds } = get();
+    if (!activeScreenId || selectedIds.length === 0) return;
+    let wrapperId = "";
+    set((s) => ({
+      ...mutateWithPatches(s, `Wrap in ${containerType}`, (draft) => {
+        const scr = draft.screens.find((x) => x.id === activeScreenId);
+        if (!scr) return;
+        const targets = scr.components.filter((c) => selectedIds.includes(c.id));
+        if (targets.length === 0) return;
+        const first = targets[0]!;
+        const wrapper = createComponent(containerType, { x: first.props.x, y: first.props.y });
+        wrapper.parentId = first.parentId;
+        wrapperId = wrapper.id;
+        for (const t of targets) {
+          t.parentId = wrapper.id;
+        }
+        scr.components.push(wrapper);
+      }),
+      selectedIds: wrapperId ? [wrapperId] : selectedIds,
+    }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
+  },
+
+  cutSelected: () => {
+    get().copySelected();
+    get().deleteSelected();
   },
 
   clearComponentOverrides: (id, platform) => {
@@ -447,7 +589,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (scr) scr.components = scr.components.map((c) => (c.id === id ? clearOverrides(c, platform) : c));
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   copyComponentStyle: (id, from, to) => {
@@ -459,7 +603,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (scr) scr.components = scr.components.map((c) => (c.id === id ? copyPlatformStyle(c, from, to) : c));
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   deleteSelected: () => {
@@ -475,7 +621,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
       selectedIds: [],
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   duplicateSelected: () => {
@@ -494,7 +642,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
       selectedIds: newIds,
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   copySelected: () => {
@@ -521,7 +671,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
       selectedIds: [copy.id],
     }));
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   reorderLayer: (id, direction) => {
@@ -533,13 +685,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (!scr) return;
         const idx = scr.components.findIndex((c) => c.id === id);
         if (idx === -1) return;
-        const target = direction === "up" ? idx + 1 : idx - 1;
-        if (target < 0 || target >= scr.components.length) return;
+        const target =
+          direction === "front"
+            ? scr.components.length - 1
+            : direction === "back"
+              ? 0
+              : direction === "up"
+                ? idx + 1
+                : idx - 1;
+        if (target < 0 || target >= scr.components.length || target === idx) return;
         const [moved] = scr.components.splice(idx, 1);
         if (moved) scr.components.splice(target, 0, moved);
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   updateTheme: (patch) => {
@@ -548,7 +709,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         Object.assign(draft.theme, patch);
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   addVariable: (name, type, value) => {
@@ -557,7 +720,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         draft.variables.push({ id: uid("var"), name, type, value });
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   replaceApp: (next, label = "Replace schema") => {
@@ -572,7 +737,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         draft.workflows = next.workflows;
       }),
     );
-    scheduleAutosave(get().projectId, get().app, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, get().app, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   undo: () => {
@@ -585,8 +752,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       past: past.slice(0, -1),
       future: [entry, ...future].slice(0, 40),
       saveStatus: "unsaved",
+      revision: get().revision + 1,
     });
-    scheduleAutosave(get().projectId, prevApp, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, prevApp, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 
   redo: () => {
@@ -599,7 +769,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       past: [...past, entry].slice(-40),
       future: future.slice(1),
       saveStatus: "unsaved",
+      revision: get().revision + 1,
     });
-    scheduleAutosave(get().projectId, nextApp, (iso) => set({ lastAutosaveAt: iso, saveStatus: "saved" }));
+    scheduleAutosave(get().projectId, nextApp, (targetProjectId, iso) =>
+      set((st) => (st.projectId === targetProjectId ? { lastAutosaveAt: iso, saveStatus: "saved" } : st)),
+    );
   },
 }));

@@ -23,11 +23,20 @@ export interface ComponentStyle {
   fontFamily?: string;
   fontSize?: number;
   fontWeight?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  textDecoration?: "none" | "underline" | "line-through";
+  textOverflow?: "clip" | "ellipsis";
   borderWidth?: number;
   borderColor?: string;
   radius?: number;
+  cornerTopLeft?: number;
+  cornerTopRight?: number;
+  cornerBottomLeft?: number;
+  cornerBottomRight?: number;
   opacity?: number;
   shadow?: "none" | "sm" | "md" | "lg";
+  gradient?: string;
   icon?: string;
   align?: "left" | "center" | "right";
   padding?: number;
@@ -40,14 +49,21 @@ export interface Layout {
   y: number;
   w: number;
   h: number;
+  rotation?: number;
   minW?: number;
   minH?: number;
   maxW?: number;
   maxH?: number;
+  aspectRatioLocked?: boolean;
   position?: "absolute" | "flow";
   constraintH?: "left" | "right" | "center" | "stretch";
   constraintV?: "top" | "bottom" | "center" | "stretch";
-  autoLayout?: "none" | "horizontal" | "vertical";
+  autoLayout?: "none" | "horizontal" | "vertical" | "grid";
+  alignItems?: "start" | "center" | "end" | "stretch";
+  justifyContent?: "start" | "center" | "end" | "between";
+  flexWrap?: boolean;
+  columns?: number;
+  overflow?: "hidden" | "visible" | "scroll";
   responsive?: "fixed" | "fill" | "hug";
 }
 

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { safeZustandStorage } from "@/lib/storage/safeStorage";
 
 export type QualityPreference = "auto" | "high" | "balanced" | "performance" | "disabled";
 export type QualityProfile = "ultra" | "high" | "medium" | "low";
@@ -130,6 +131,7 @@ export const useExperienceStore = create<ExperienceState>()(
     }),
     {
       name: "lostgit-3d-experience",
+      storage: createJSONStorage(() => safeZustandStorage),
       skipHydration: true,
       partialize: (s) => ({ qualityPreference: s.qualityPreference }),
     },

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { safeZustandStorage } from "@/lib/storage/safeStorage";
 
 export type MotionPreference = "system" | "full" | "reduced";
 
@@ -49,6 +50,7 @@ export const usePreferences = create<PreferencesState>()(
     }),
     {
       name: "lostgit-preferences",
+      storage: createJSONStorage(() => safeZustandStorage),
       skipHydration: true,
       partialize: (s) => ({
         sidebarCollapsed: s.sidebarCollapsed,

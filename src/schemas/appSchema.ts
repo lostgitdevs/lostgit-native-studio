@@ -30,7 +30,7 @@ export const ComponentPropsSchema = z
     position: z.enum(["absolute", "flow"]).optional(),
     constraintH: z.enum(["left", "right", "center", "stretch"]).optional(),
     constraintV: z.enum(["top", "bottom", "center", "stretch"]).optional(),
-    autoLayout: z.enum(["none", "horizontal", "vertical"]).optional(),
+    autoLayout: z.enum(["none", "horizontal", "vertical", "grid"]).optional(),
     responsive: z.enum(["fixed", "fill", "hug"]).optional(),
     text: z.string().optional(),
     placeholder: z.string().optional(),

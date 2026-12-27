@@ -1,15 +1,23 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  ArrowDown,
   BookmarkPlus,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  History,
   ImagePlus,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Pencil,
   Plus,
+  RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -21,12 +29,18 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { simulateProposal } from "@/features/ai/engine/proposalApplier";
 import { MODEL_REGISTRY } from "@/features/ai/providers/registry";
 import type { AIProposal, AIProviderId, ApplicationPlan, ModelRoutingMode } from "@/features/ai/types";
+import { cn } from "@/lib/utils";
 import { useAIStore } from "@/stores/ai-store";
 import { useEditorStore } from "@/stores/editor-store";
-import { cn } from "@/lib/utils";
 
 const quickSuggestions = [
   "Create a shopping app with dark blue theme, product cards, details, cart & checkout",
@@ -35,7 +49,58 @@ const quickSuggestions = [
   "Make this button green and increase its corner radius",
 ];
 
-export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
+function FormattedMessageContent({ text }: { text: string }) {
+  // Lightweight safe renderer supporting fenced code blocks and inline backticks cleanly
+  const segments = text.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-2 text-[13px] leading-[20px]">
+      {segments.map((seg, i) => {
+        if (seg.startsWith("```") && seg.endsWith("```")) {
+          const codeBody = seg.replace(/^```[^\n]*\n?/, "").replace(/```$/, "");
+          return (
+            <div key={i} className="relative rounded-lg border border-border bg-background/90 p-2.5 font-mono text-[11px] overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(codeBody);
+                  toast.success("Code copied");
+                }}
+                className="absolute top-1.5 right-1.5 p-1 rounded hover:bg-hover text-muted-foreground hover:text-foreground"
+                title="Copy code"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+              <pre className="pr-6 whitespace-pre-wrap">{codeBody}</pre>
+            </div>
+          );
+        }
+        return (
+          <p key={i} className="whitespace-pre-wrap break-words">
+            {seg.split(/(`[^`]+`)/g).map((part, j) =>
+              part.startsWith("`") && part.endsWith("`") ? (
+                <code key={j} className="px-1 py-0.5 rounded bg-background border border-border font-mono text-[11px]">
+                  {part.slice(1, -1)}
+                </code>
+              ) : (
+                <span key={j}>{part}</span>
+              ),
+            )}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+export function AIAssistantPanel({
+  onClose,
+  expanded = false,
+  onToggleExpand,
+}: {
+  onClose?: () => void;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+}) {
   const {
     conversations,
     activeId,
@@ -47,13 +112,17 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
     memory,
     usageRecords,
     reviewFindings,
+    draftByProject,
     setProvider,
     setModel,
     setRoutingMode,
     setActiveId,
+    setDraftPrompt,
     newConversation,
     archiveConversation,
     deleteConversation,
+    deleteMessage,
+    setMessageVersionIndex,
     addMemory,
     removeMemory,
     stopGenerating,
@@ -62,17 +131,34 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
     runReview,
     generateFromScreenshot,
     sendPrompt,
+    editAndResubmitPrompt,
+    regenerateResponse,
   } = useAIStore();
 
-  const { projectId, app, activeScreenId, selectedIds, replaceApp, selectComponent } = useEditorStore();
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<string[]>([]);
-  const [tab, setTab] = useState<"chat" | "memory" | "review">("chat");
-  const [newMemoryText, setNewMemoryText] = useState("");
-  const [selectedOpsByProp, setSelectedOpsByProp] = useState<Record<string, number[]>>({});
-  const screenshotRef = useRef<HTMLInputElement | null>(null);
+  const projectId = useEditorStore((s) => s.projectId);
+  const app = useEditorStore((s) => s.app);
+  const activeScreenId = useEditorStore((s) => s.activeScreenId);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const replaceApp = useEditorStore((s) => s.replaceApp);
+  const selectComponent = useEditorStore((s) => s.selectComponent);
 
   const pid = projectId ?? "prj_atelier";
+  const input = draftByProject[pid] ?? "";
+  const setInput = (val: string) => setDraftPrompt(pid, val);
+
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [tab, setTab] = useState<"chat" | "changes" | "memory">("chat");
+  const [newMemoryText, setNewMemoryText] = useState("");
+  const [selectedOpsByProp, setSelectedOpsByProp] = useState<Record<string, number[]>>({});
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  const screenshotRef = useRef<HTMLInputElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
   const activeConv = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const screen = app?.screens.find((s) => s.id === activeScreenId) ?? app?.screens[0];
   const selected = screen?.components.find((c) => c.id === selectedIds[0]);
@@ -85,9 +171,15 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
 
   const totalTokens = usageRecords.reduce((acc, r) => acc + r.usage.inputTokens + r.usage.outputTokens, 0);
 
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeConv?.messages.length, generating]);
+
   const handleSend = (overridePrompt?: string, approvedPlan?: ApplicationPlan) => {
     const prompt = (overridePrompt ?? input).trim();
-    if (!prompt || !app) return;
+    if (!prompt || !app || generating) return;
     setTab("chat");
     void sendPrompt({
       prompt,
@@ -101,6 +193,23 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
     if (!overridePrompt) {
       setInput("");
       setAttachments([]);
+    }
+  };
+
+  const handleSaveEditedPrompt = async (messageId: string) => {
+    const nextPrompt = editingMsgText.trim();
+    if (!nextPrompt || !app || generating) return;
+    setEditingMsgId(null);
+    const res = await editAndResubmitPrompt({
+      messageId,
+      nextPrompt,
+      projectId: pid,
+      app,
+      activeScreenId: screen?.id ?? app.initialScreenId,
+      selectedIds,
+    });
+    if (res.missingTargetWarning) {
+      toast.info(res.missingTargetWarning);
     }
   };
 
@@ -159,18 +268,32 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
           </Badge>
         </div>
         <div className="flex items-center gap-0.5">
-          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => newConversation(pid)} title="New session">
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => newConversation(pid)} title="New conversation">
             <Plus className="h-3.5 w-3.5" />
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="h-7 w-7" title="Conversation history" aria-label="Conversation history">
+                <History className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56 text-xs">
+              {conversations.filter((c) => !c.archived).map((c) => (
+                <DropdownMenuItem key={c.id} onClick={() => setActiveId(c.id)} className={cn(c.id === activeConv?.id && "font-semibold text-primary")}>
+                  <span className="truncate">{c.title}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           {activeConv && (
-            <>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => archiveConversation(activeConv.id)} title="Archive conversation">
-                <Archive className="h-3.5 w-3.5" />
-              </Button>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteConversation(activeConv.id)} title="Delete conversation">
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </>
+            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => archiveConversation(activeConv.id)} title="Archive conversation">
+              <Archive className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          {onToggleExpand && (
+            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onToggleExpand} title={expanded ? "Compact panel" : "Expand panel"}>
+              {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </Button>
           )}
           {onClose && (
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onClose} aria-label="Close AI assistant">
@@ -182,23 +305,41 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
 
       {/* Mode Tabs + Model Routing */}
       <div className="px-3 py-2 border-b border-border bg-subtle space-y-2">
-        <div className="flex gap-1">
-          {(["chat", "review", "memory"] as const).map((t) => (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex gap-1">
+            {(
+              [
+                { id: "chat" as const, label: "Chat" },
+                { id: "changes" as const, label: `Changes (${reviewFindings.length})` },
+                { id: "memory" as const, label: `Memory (${projectMemory.length})` },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setTab(t.id);
+                  if (t.id === "changes" && app) runReview(pid, app);
+                }}
+                className={cn(
+                  "px-2.5 py-1 rounded text-[11px] font-medium transition-colors",
+                  tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {activeConv && (
             <button
-              key={t}
               type="button"
-              onClick={() => {
-                setTab(t);
-                if (t === "review" && app) runReview(pid, app);
-              }}
-              className={cn(
-                "px-2.5 py-1 rounded text-[11px] font-medium capitalize",
-                tab === t ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
-              )}
+              onClick={() => deleteConversation(activeConv.id)}
+              className="text-muted-foreground hover:text-destructive p-1"
+              title="Clear active session"
             >
-              {t === "review" ? `Review (${reviewFindings.length})` : t === "memory" ? `Memory (${projectMemory.length})` : "Chat"}
+              <Trash2 className="h-3 w-3" />
             </button>
-          ))}
+          )}
         </div>
 
         <div className="grid grid-cols-3 gap-1">
@@ -237,43 +378,47 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
         </div>
 
         <div className="flex flex-wrap gap-1 text-[10px] font-mono">
-          <span className="px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground">
+          <button
+            type="button"
+            onClick={() => {
+              const mention = `@${screen?.name ?? "Home"} `;
+              setInput(input.includes(mention) ? input : `${mention}${input}`);
+              composerRef.current?.focus();
+            }}
+            className="px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground hover:text-foreground"
+            title="Insert screen mention"
+          >
             @{screen?.name ?? "Home"}
-          </span>
+          </button>
           {selected && (
-            <span className="px-1.5 py-0.5 rounded bg-primary/10 border border-primary/30 text-primary">
+            <button
+              type="button"
+              onClick={() => {
+                const mention = `@${selected.name} `;
+                setInput(input.includes(mention) ? input : `${mention}${input}`);
+                composerRef.current?.focus();
+              }}
+              className="px-1.5 py-0.5 rounded bg-primary/10 border border-primary/30 text-primary hover:bg-primary/20"
+              title="Insert component mention"
+            >
               @{selected.name}
-            </span>
+            </button>
           )}
-          <span className="px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground ml-auto">
+          <span className="px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground ml-auto tabular-nums">
             {totalTokens} tok
           </span>
         </div>
       </div>
 
-      {/* Conversation switcher */}
-      {tab === "chat" && conversations.filter((c) => !c.archived).length > 1 && (
-        <div className="px-3 py-1 border-b border-border flex gap-1 overflow-x-auto">
-          {conversations
-            .filter((c) => !c.archived)
-            .map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setActiveId(c.id)}
-                className={cn(
-                  "px-2 py-0.5 rounded text-[10px] truncate max-w-[130px]",
-                  c.id === activeConv?.id ? "bg-hover text-foreground font-medium" : "text-muted-foreground",
-                )}
-              >
-                {c.title}
-              </button>
-            ))}
-        </div>
-      )}
-
       {/* Body */}
-      <div className="flex-1 overflow-y-auto thin-scroll p-3 space-y-3">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          setShowScrollBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+        }}
+        className="flex-1 overflow-y-auto thin-scroll p-3 space-y-3 relative"
+      >
         {tab === "memory" && (
           <div className="space-y-3">
             <div className="text-xs text-muted-foreground">
@@ -311,7 +456,7 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
           </div>
         )}
 
-        {tab === "review" && (
+        {tab === "changes" && (
           <div className="space-y-2.5">
             <Button
               size="sm"
@@ -319,7 +464,7 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
               className="w-full h-8 text-xs gap-1.5"
               onClick={() => app && runReview(pid, app)}
             >
-              <ShieldCheck className="h-3.5 w-3.5" /> Re-scan App for Accessibility & Navigation
+              <ShieldCheck className="h-3.5 w-3.5" /> Re-scan App for Accessibility & Layout
             </Button>
             {reviewFindings.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
@@ -376,7 +521,7 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
                     key={p}
                     type="button"
                     onClick={() => handleSend(p)}
-                    className="w-full text-left p-2 rounded-lg border border-border bg-card hover:bg-hover text-xs transition-colors"
+                    className="w-full text-left p-2.5 rounded-lg border border-border bg-card hover:bg-hover text-xs transition-colors"
                   >
                     {p}
                   </button>
@@ -384,72 +529,236 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
               </div>
             )}
 
-            {activeConv?.messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={cn(
-                  "rounded-xl p-3 text-xs space-y-2.5",
-                  msg.role === "user" ? "bg-elevated border border-border ml-4" : "bg-card border border-border",
-                )}
-              >
-                <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-                  <span>{msg.role === "user" ? "You" : "LostGit AI"}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(msg.content);
-                      toast.success("Copied");
-                    }}
-                    aria-label="Copy message"
-                  >
-                    <Copy className="h-3 w-3" />
-                  </button>
-                </div>
+            {activeConv?.messages.map((msg) => {
+              const isUser = msg.role === "user";
+              const isEditingThis = editingMsgId === msg.id;
+              const versionsCount = msg.versions?.length ?? 0;
+              const verIdx = msg.activeVersionIndex ?? Math.max(0, versionsCount - 1);
 
-                <p className="leading-relaxed">{msg.content}</p>
-
-                {/* Editable Plan Approval */}
-                {msg.plan && !msg.plan.approved && (
-                  <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-2">
-                    <div className="font-semibold text-[11px]">{msg.plan.appName} — Plan ({msg.plan.screens.length} screens)</div>
-                    <div className="space-y-1">
-                      {msg.plan.screens.map((s) => (
-                        <div key={s.id} className="flex items-center justify-between text-[11px] bg-background/70 px-2 py-1 rounded">
-                          <span>{s.name}</span>
-                          {msg.plan!.screens.length > 1 && (
-                            <button
-                              type="button"
-                              className="text-muted-foreground hover:text-destructive"
-                              onClick={() =>
-                                updatePlanInMessage(msg.id, {
-                                  ...msg.plan!,
-                                  screens: msg.plan!.screens.filter((x) => x.id !== s.id),
-                                })
-                              }
-                            >
-                              Remove
-                            </button>
-                          )}
+              return (
+                <div
+                  key={msg.id}
+                  className={cn(
+                    "group/msg rounded-xl p-3 text-xs space-y-2",
+                    isUser ? "bg-elevated border border-border ml-3" : "bg-card border border-border",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-muted-foreground">
+                    <div className="flex items-center gap-1.5">
+                      <span>{isUser ? "You" : "LostGit AI"}</span>
+                      <span className="opacity-60" title={msg.createdAt}>
+                        {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                      {versionsCount > 1 && (
+                        <div className="inline-flex items-center gap-0.5 px-1 rounded bg-background border border-border">
+                          <button
+                            type="button"
+                            disabled={verIdx <= 0}
+                            onClick={() => setMessageVersionIndex(msg.id, verIdx - 1)}
+                            className="disabled:opacity-30"
+                            aria-label="Previous prompt version"
+                          >
+                            <ChevronLeft className="h-2.5 w-2.5" />
+                          </button>
+                          <span>{verIdx + 1}/{versionsCount}</span>
+                          <button
+                            type="button"
+                            disabled={verIdx >= versionsCount - 1}
+                            onClick={() => setMessageVersionIndex(msg.id, verIdx + 1)}
+                            className="disabled:opacity-30"
+                            aria-label="Next prompt version"
+                          >
+                            <ChevronRight className="h-2.5 w-2.5" />
+                          </button>
                         </div>
-                      ))}
+                      )}
                     </div>
-                    <Button
-                      size="sm"
-                      className="w-full h-7 text-[11px]"
-                      onClick={() => {
-                        const approved: ApplicationPlan = { ...msg.plan!, approved: true };
-                        updatePlanInMessage(msg.id, approved);
-                        handleSend(`Generate approved plan for ${approved.appName}`, approved);
-                      }}
-                    >
-                      Approve Plan & Generate App
-                    </Button>
-                  </div>
-                )}
 
-                {/* Proposal Diff Preview & Accept/Reject */}
-                {msg.proposal && app && (
-                  (() => {
+                    <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/msg:opacity-100 sm:group-focus-within/msg:opacity-100 transition-opacity">
+                      {isUser && !isEditingThis && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingMsgText(msg.content);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="p-1 rounded hover:bg-hover text-muted-foreground hover:text-foreground"
+                            title="Edit prompt"
+                            aria-label="Edit prompt"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={generating || !app}
+                            onClick={() =>
+                              app &&
+                              void regenerateResponse({
+                                prompt: msg.content,
+                                projectId: pid,
+                                app,
+                                activeScreenId: screen?.id ?? app.initialScreenId,
+                                selectedIds,
+                                editedFromMessageId: msg.id,
+                              })
+                            }
+                            className="p-1 rounded hover:bg-hover text-muted-foreground hover:text-foreground disabled:opacity-40"
+                            title="Resubmit prompt"
+                            aria-label="Resubmit prompt"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+
+                      {!isUser && (
+                        <button
+                          type="button"
+                          disabled={generating || !app}
+                          onClick={() => {
+                            const idx = activeConv.messages.findIndex((x) => x.id === msg.id);
+                            const prevUser = [...activeConv.messages.slice(0, idx)].reverse().find((x) => x.role === "user");
+                            if (prevUser && app) {
+                              void regenerateResponse({
+                                prompt: prevUser.content,
+                                projectId: pid,
+                                app,
+                                activeScreenId: screen?.id ?? app.initialScreenId,
+                                selectedIds,
+                                editedFromMessageId: prevUser.id,
+                              });
+                            }
+                          }}
+                          className="p-1 rounded hover:bg-hover text-muted-foreground hover:text-foreground disabled:opacity-40"
+                          title="Regenerate response"
+                          aria-label="Regenerate response"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.content);
+                          toast.success("Copied");
+                        }}
+                        className="p-1 rounded hover:bg-hover text-muted-foreground hover:text-foreground"
+                        title="Copy message"
+                        aria-label="Copy message"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+
+                      {confirmDeleteId === msg.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteMessage(msg.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-destructive text-destructive-foreground text-[9px]"
+                        >
+                          Confirm?
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(msg.id)}
+                          className="p-1 rounded hover:bg-hover text-muted-foreground hover:text-destructive"
+                          title="Delete message"
+                          aria-label="Delete message"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isEditingThis ? (
+                    <div className="space-y-2">
+                      <textarea
+                        autoFocus
+                        rows={3}
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Escape") {
+                            setEditingMsgId(null);
+                          } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveEditedPrompt(msg.id);
+                          }
+                        }}
+                        className="w-full rounded-lg border border-primary bg-background px-2.5 py-1.5 text-xs resize-y focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 text-[11px]"
+                          onClick={() => setEditingMsgId(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-6 text-[11px]"
+                          disabled={!editingMsgText.trim() || generating}
+                          onClick={() => void handleSaveEditedPrompt(msg.id)}
+                        >
+                          Save &amp; Resubmit
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <FormattedMessageContent text={msg.content} />
+                  )}
+
+                  {msg.plan && !msg.plan.approved && (
+                    <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-2">
+                      <div className="font-semibold text-[11px]">{msg.plan.appName} — Plan ({msg.plan.screens.length} screens)</div>
+                      <div className="space-y-1">
+                        {msg.plan.screens.map((s) => (
+                          <div key={s.id} className="flex items-center justify-between text-[11px] bg-background/70 px-2 py-1 rounded">
+                            <span>{s.name}</span>
+                            {msg.plan!.screens.length > 1 && (
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-destructive"
+                                onClick={() =>
+                                  updatePlanInMessage(msg.id, {
+                                    ...msg.plan!,
+                                    screens: msg.plan!.screens.filter((x) => x.id !== s.id),
+                                  })
+                                }
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <Button
+                        size="sm"
+                        className="w-full h-7 text-[11px]"
+                        onClick={() => {
+                          const approved: ApplicationPlan = { ...msg.plan!, approved: true };
+                          updatePlanInMessage(msg.id, approved);
+                          handleSend(`Generate approved plan for ${approved.appName}`, approved);
+                        }}
+                      >
+                        Approve Plan &amp; Generate App
+                      </Button>
+                    </div>
+                  )}
+
+                  {msg.proposal && app && (() => {
                     const checked = getCheckedOps(msg.proposal);
                     const sim = simulateProposal(app, msg.proposal, checked);
                     return (
@@ -518,10 +827,10 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
                         )}
                       </div>
                     );
-                  })()
-                )}
-              </div>
-            ))}
+                  })()}
+                </div>
+              );
+            })}
 
             {generating && (
               <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-1 text-[10px] font-mono">
@@ -535,6 +844,19 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
             )}
           </>
         )}
+
+        {showScrollBottom && tab === "chat" && (
+          <button
+            type="button"
+            onClick={() => {
+              const el = scrollContainerRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+            }}
+            className="sticky bottom-2 left-1/2 -translate-x-1/2 h-7 px-2.5 rounded-full border border-border bg-surface/95 shadow-lg text-[10px] font-medium inline-flex items-center gap-1 hover:bg-hover"
+          >
+            <ArrowDown className="h-3 w-3" /> Jump to bottom
+          </button>
+        )}
       </div>
 
       {/* Multi-line Prompt Composer */}
@@ -542,24 +864,29 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
         <input ref={screenshotRef} type="file" accept="image/*" className="hidden" onChange={handleScreenshotUpload} />
         <div className="flex gap-1.5 items-end">
           <textarea
+            ref={composerRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
+              e.stopPropagation();
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
+              } else if (e.key === "Escape") {
+                if (generating) stopGenerating();
+                else composerRef.current?.blur();
               }
             }}
             rows={2}
             placeholder="Describe an app, @Screen, or component edit (Shift+Enter newline)..."
-            className="flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs resize-none focus:outline-none focus:ring-1 focus:ring-primary"
+            className="flex-1 rounded-lg border border-border bg-background px-2.5 py-2 text-[13px] leading-snug resize-y max-h-36 focus:outline-none focus:ring-1 focus:ring-primary"
           />
           {generating ? (
-            <Button type="button" size="icon" variant="destructive" className="h-8 w-8 shrink-0" onClick={stopGenerating} title="Stop generation">
+            <Button type="button" size="icon" variant="destructive" className="h-9 w-9 shrink-0" onClick={stopGenerating} title="Stop generation">
               <Square className="h-3.5 w-3.5" />
             </Button>
           ) : (
-            <Button type="button" size="icon" className="h-8 w-8 shrink-0" onClick={() => handleSend()} title="Send prompt">
+            <Button type="button" size="icon" className="h-9 w-9 shrink-0" disabled={!input.trim()} onClick={() => handleSend()} title="Send prompt">
               <Send className="h-3.5 w-3.5" />
             </Button>
           )}
@@ -572,7 +899,7 @@ export function AIAssistantPanel({ onClose }: { onClose?: () => void }) {
           >
             <ImagePlus className="h-3.5 w-3.5" /> Screenshot-to-App
           </button>
-          <span className="font-mono">Structured validated JSON proposals</span>
+          <span className="font-mono">Enter sends · Esc cancels</span>
         </div>
       </div>
     </div>

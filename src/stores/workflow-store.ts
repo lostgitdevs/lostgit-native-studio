@@ -31,7 +31,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       category,
       label: kind,
       position: position ?? { x: 180 + (count % 4) * 220, y: 120 + Math.floor(count / 4) * 140 },
-      config: { note: "Configured in Phase 1 demo" },
+      config: { note: "Visual workflow node" },
     };
     set((s) => ({
       workflow: { ...s.workflow, nodes: [...s.workflow.nodes, node] },

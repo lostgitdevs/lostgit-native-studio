@@ -31,6 +31,7 @@ interface RenderComponentProps {
   platform: Platform;
   primaryColor: string;
   interactive?: boolean;
+  showEditorPlaceholders?: boolean;
   variables?: Record<string, string>;
   childrenContent?: React.ReactNode;
   onAction?: (component: AppComponent) => void;
@@ -41,6 +42,7 @@ export function MobileComponentRenderer({
   platform,
   primaryColor,
   interactive = false,
+  showEditorPlaceholders = false,
   variables,
   childrenContent,
   onAction,
@@ -52,6 +54,19 @@ export function MobileComponentRenderer({
   const isIos = platform === "ios";
   const radius = p.radius ?? (isIos ? 16 : 12);
   const opacity = p.opacity !== undefined ? p.opacity / 100 : 1;
+  const hasExplicitCornerRadii =
+    p.cornerTopLeft !== undefined ||
+    p.cornerTopRight !== undefined ||
+    p.cornerBottomLeft !== undefined ||
+    p.cornerBottomRight !== undefined;
+  const cornerStyle: React.CSSProperties = hasExplicitCornerRadii
+    ? {
+        borderTopLeftRadius: p.cornerTopLeft ?? radius,
+        borderTopRightRadius: p.cornerTopRight ?? radius,
+        borderBottomLeftRadius: p.cornerBottomLeft ?? radius,
+        borderBottomRightRadius: p.cornerBottomRight ?? radius,
+      }
+    : { borderRadius: radius };
 
   const displayText = variables
     ? evaluateBinding(component, variables, p.text)
@@ -66,18 +81,31 @@ export function MobileComponentRenderer({
           ? "shadow-sm"
           : "";
 
+  const previewFontFamily =
+    p.fontFamily ??
+    (isIos
+      ? '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+      : 'Roboto, "Noto Sans", system-ui, sans-serif');
+
   const baseStyle: React.CSSProperties = {
     opacity,
-    borderRadius: radius,
+    ...cornerStyle,
     backgroundColor: p.background,
+    backgroundImage: p.gradient || undefined,
     color: p.color,
+    fontFamily: previewFontFamily,
     fontSize: p.fontSize,
     fontWeight: p.fontWeight,
+    lineHeight: p.lineHeight ? `${p.lineHeight}` : undefined,
+    letterSpacing: p.letterSpacing !== undefined ? `${p.letterSpacing}px` : undefined,
+    textDecoration: p.textDecoration,
     borderWidth: p.borderWidth,
     borderColor: p.borderColor,
     borderStyle: p.borderWidth ? "solid" : undefined,
     textAlign: p.align,
     padding: p.padding,
+    margin: p.margin,
+    transform: p.rotation ? `rotate(${p.rotation}deg)` : undefined,
   };
 
   const handleTap = () => {
@@ -184,36 +212,91 @@ export function MobileComponentRenderer({
     case "safearea": {
       const autoLayout =
         p.autoLayout ??
-        (component.type === "row" ? "horizontal" : component.type === "column" ? "vertical" : "none");
+        (component.type === "row"
+          ? "horizontal"
+          : component.type === "column"
+            ? "vertical"
+            : component.type === "grid"
+              ? "grid"
+              : "none");
+
+      const isEmptyChildren =
+        childrenContent === undefined ||
+        childrenContent === null ||
+        (Array.isArray(childrenContent) && childrenContent.every((c) => c === null || c === undefined));
+
+      const alignClass =
+        p.alignItems === "center"
+          ? "items-center"
+          : p.alignItems === "end"
+            ? "items-end"
+            : p.alignItems === "stretch"
+              ? "items-stretch"
+              : autoLayout === "horizontal"
+                ? "items-center"
+                : "items-start";
+
+      const justifyClass =
+        p.justifyContent === "center"
+          ? "justify-center"
+          : p.justifyContent === "end"
+            ? "justify-end"
+            : p.justifyContent === "between"
+              ? "justify-between"
+              : "justify-start";
+
       const layoutClass =
-        component.type === "grid"
-          ? "grid grid-cols-2"
+        autoLayout === "grid" || component.type === "grid"
+          ? "grid"
           : autoLayout === "horizontal"
-            ? "flex flex-row items-center"
+            ? `flex flex-row ${alignClass} ${justifyClass} ${p.flexWrap ? "flex-wrap" : ""}`
             : autoLayout === "vertical"
-              ? "flex flex-col"
+              ? `flex flex-col ${alignClass} ${justifyClass}`
               : "relative";
+
+      const overflowClass =
+        component.type === "scroll" || p.overflow === "scroll"
+          ? "overflow-y-auto"
+          : p.overflow === "visible"
+            ? "overflow-visible"
+            : "overflow-hidden";
 
       return (
         <div
           style={{
             ...baseStyle,
-            backgroundColor: p.background ?? "var(--app-surface)",
-            borderColor: p.borderColor ?? "var(--app-border)",
+            backgroundColor: p.background ?? (showEditorPlaceholders && isEmptyChildren ? "rgba(139, 92, 246, 0.04)" : "var(--app-surface)"),
+            borderColor: p.borderColor ?? (showEditorPlaceholders && isEmptyChildren ? "rgba(167, 139, 250, 0.45)" : "var(--app-border)"),
             borderWidth: p.borderWidth ?? 1,
-            borderStyle: "solid",
-            borderRadius: radius,
-            gap: p.gap ?? 8,
-            padding: p.padding ?? 8,
+            borderStyle: showEditorPlaceholders && isEmptyChildren ? "dashed" : "solid",
+            ...cornerStyle,
+            gap: p.gap ?? 12,
+            padding: p.padding ?? 10,
+            gridTemplateColumns:
+              autoLayout === "grid" || component.type === "grid"
+                ? `repeat(${Math.max(1, p.columns ?? 2)}, minmax(0, 1fr))`
+                : undefined,
           }}
-          className={cn(
-            "w-full h-full",
-            component.type === "scroll" ? "overflow-y-auto" : "overflow-hidden",
-            layoutClass,
-            shadowClass,
-          )}
+          className={cn("w-full h-full", overflowClass, layoutClass, shadowClass)}
         >
-          {childrenContent}
+          {isEmptyChildren && showEditorPlaceholders ? (
+            <div className="w-full h-full flex flex-col items-center justify-center text-center pointer-events-none select-none gap-0.5 px-2">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-primary/90">
+                {component.type}
+              </span>
+              <span className="text-[9px] text-[var(--app-muted)]">
+                {autoLayout === "horizontal"
+                  ? `Row · ${p.gap ?? 12}px gap`
+                  : autoLayout === "vertical"
+                    ? `Column · ${p.gap ?? 12}px gap`
+                    : autoLayout === "grid"
+                      ? `Grid · ${p.columns ?? 2} cols`
+                      : "Drop components here"}
+              </span>
+            </div>
+          ) : (
+            childrenContent
+          )}
         </div>
       );
     }

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Check,
@@ -13,6 +13,7 @@ import {
   Hammer,
   History,
   Layers,
+  MoreHorizontal,
   PenTool,
   Play,
   Plug,
@@ -43,6 +44,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { team } from "@/data/team";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -60,20 +68,23 @@ import { useCloudWorkspaceStore } from "@/stores/cloud-workspace-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import type { SyncMetadata } from "@/types/cloud";
+import type { AppSchema } from "@/types";
 import { downloadBlob, initials, isTypingTarget } from "@/utils/misc";
 
-const studioModes = [
+const primaryStudioModes = [
   { seg: "design", label: "Design", icon: Layers },
   { seg: "draw", label: "Draw", icon: PenTool },
   { seg: "workflows", label: "Workflows", icon: Workflow },
   { seg: "database", label: "Database", icon: Database },
   { seg: "code", label: "Code", icon: Code2 },
   { seg: "preview", label: "Preview", icon: Play },
-  { seg: "integrations", label: "APIs", icon: Plug },
-  { seg: "build", label: "Build", icon: Hammer },
-  { seg: "publish", label: "Publish", icon: Rocket },
-  { seg: "history", label: "History", icon: History },
-  { seg: "settings", label: "Settings", icon: Settings },
+];
+
+const overflowStudioModes = [
+  { seg: "integrations", label: "APIs & Integrations", icon: Plug },
+  { seg: "publish", label: "Publish Center", icon: Rocket },
+  { seg: "history", label: "Version History", icon: History },
+  { seg: "settings", label: "Project Settings", icon: Settings },
 ];
 
 export function StudioShell({ children }: { children: ReactNode }) {
@@ -82,31 +93,33 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const projectId = params?.projectId ?? "";
 
-  const { projects, updateProject, updateProjectApp, saveSnapshot } = useProjectsStore();
-  const {
-    projectId: loadedId,
-    app,
-    platformView,
-    saveStatus,
-    lastAutosaveAt,
-    past,
-    future,
-    aiDrawerOpen,
-    loadProject,
-    replaceApp,
-    setPlatformView,
-    undo,
-    redo,
-    duplicateSelected,
-    deleteSelected,
-    copySelected,
-    pasteClipboard,
-    selectComponent,
-    markSaved,
-    setAiDrawerOpen,
-  } = useEditorStore();
+  const project = useProjectsStore((s) => s.projects.find((p) => p.id === projectId));
+  const updateProject = useProjectsStore((s) => s.updateProject);
+  const updateProjectApp = useProjectsStore((s) => s.updateProjectApp);
+  const saveSnapshot = useProjectsStore((s) => s.saveSnapshot);
 
-  const project = projects.find((p) => p.id === projectId);
+  const loadedId = useEditorStore((s) => s.projectId);
+  const app = useEditorStore((s) => s.app);
+  const revision = useEditorStore((s) => s.revision);
+  const platformView = useEditorStore((s) => s.platformView);
+  const saveStatus = useEditorStore((s) => s.saveStatus);
+  const lastAutosaveAt = useEditorStore((s) => s.lastAutosaveAt);
+  const canUndo = useEditorStore((s) => s.past.length > 0);
+  const canRedo = useEditorStore((s) => s.future.length > 0);
+  const aiDrawerOpen = useEditorStore((s) => s.aiDrawerOpen);
+  const loadProject = useEditorStore((s) => s.loadProject);
+  const replaceApp = useEditorStore((s) => s.replaceApp);
+  const setPlatformView = useEditorStore((s) => s.setPlatformView);
+  const undo = useEditorStore((s) => s.undo);
+  const redo = useEditorStore((s) => s.redo);
+  const duplicateSelected = useEditorStore((s) => s.duplicateSelected);
+  const deleteSelected = useEditorStore((s) => s.deleteSelected);
+  const copySelected = useEditorStore((s) => s.copySelected);
+  const pasteClipboard = useEditorStore((s) => s.pasteClipboard);
+  const selectComponent = useEditorStore((s) => s.selectComponent);
+  const markSaved = useEditorStore((s) => s.markSaved);
+  const setAiDrawerOpen = useEditorStore((s) => s.setAiDrawerOpen);
+
   const { user, cloudConfigured } = useAuth();
   const activeWorkspaceId = useCloudWorkspaceStore((s) => s.activeWorkspaceId);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -115,8 +128,13 @@ export function StudioShell({ children }: { children: ReactNode }) {
   const [syncMeta, setSyncMeta] = useState<SyncMetadata | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [collabDrawerOpen, setCollabDrawerOpen] = useState(false);
+  const [aiExpanded, setAiExpanded] = useState(false);
   const [localUnmigratedCount, setLocalUnmigratedCount] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSyncedEditRef = useRef<{ projectId: string; revision: number; app: AppSchema } | null>(null);
+  const projectApp = project?.app;
+  const projectName = project?.name;
+  const projectUpdatedAt = project?.updatedAt;
 
   useEffect(() => {
     const unsub = studioSyncEngine.subscribe((pid, meta) => {
@@ -129,50 +147,81 @@ export function StudioShell({ children }: { children: ReactNode }) {
   }, [projectId]);
 
   useEffect(() => {
+    let active = true;
     if (cloudConfigured && user) {
-      void listMigratableLocalProjects().then((list) => setLocalUnmigratedCount(list.length));
+      void listMigratableLocalProjects().then((list) => {
+        if (active) setLocalUnmigratedCount(list.length);
+      });
     } else {
       setLocalUnmigratedCount(0);
     }
+    return () => {
+      active = false;
+    };
   }, [cloudConfigured, user, projectId]);
 
   useEffect(() => {
-    if (project && loadedId !== project.id) {
-      loadProject(project.id, project.app);
-      setTitleValue(project.name);
-      void studioSyncEngine
-        .initProject({
-          localProjectId: project.id,
-          remoteProjectId: null,
-          accountId: user?.id ?? null,
-          workspaceId: activeWorkspaceId,
-          baselineDocument: project.app,
-        })
-        .then(setSyncMeta);
-      void loadAutosave(project.id).then((draft) => {
-        if (draft && new Date(draft.updatedAt).getTime() > new Date(project.updatedAt).getTime() + 1000) {
-          setRecoverableDraft(draft);
-        }
+    let active = true;
+    if (!projectId || !projectApp || loadedId === projectId) return;
+
+    lastSyncedEditRef.current = { projectId, revision: 0, app: projectApp };
+    loadProject(projectId, projectApp);
+    setTitleValue(projectName ?? "");
+    setRecoverableDraft(null);
+
+    void studioSyncEngine
+      .initProject({
+        localProjectId: projectId,
+        remoteProjectId: null,
+        accountId: user?.id ?? null,
+        workspaceId: activeWorkspaceId,
+        baselineDocument: projectApp,
+      })
+      .then((meta) => {
+        if (active) setSyncMeta(meta);
       });
-    }
-  }, [project, loadedId, loadProject, user?.id, activeWorkspaceId]);
+
+    void loadAutosave(projectId).then((draft) => {
+      if (
+        active &&
+        draft &&
+        projectUpdatedAt &&
+        new Date(draft.updatedAt).getTime() > new Date(projectUpdatedAt).getTime() + 1000
+      ) {
+        setRecoverableDraft(draft);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [projectId, projectApp, projectName, projectUpdatedAt, loadedId, loadProject, user?.id, activeWorkspaceId]);
 
   useEffect(() => {
-    if (project && app && loadedId === project.id && saveStatus === "unsaved") {
-      updateProjectApp(project.id, app);
-      void studioSyncEngine.recordLocalEdit(project.id, app);
+    if (!projectId || !app || loadedId !== projectId || revision === 0) return;
+    const prev = lastSyncedEditRef.current;
+    if (prev && prev.projectId === projectId && prev.revision === revision && prev.app === app) {
+      return;
     }
-  }, [app, loadedId, project, saveStatus, updateProjectApp]);
+    lastSyncedEditRef.current = { projectId, revision, app };
+    updateProjectApp(projectId, app);
+    void studioSyncEngine.recordLocalEdit(projectId, app);
+  }, [app, loadedId, projectId, revision, updateProjectApp]);
 
-  const handleSave = () => {
-    if (!project || !app) return;
-    updateProjectApp(project.id, app);
-    saveSnapshot(project.id, "Manual save");
-    void clearAutosave(project.id);
+  const handleSave = useCallback(() => {
+    const currentApp = useEditorStore.getState().app;
+    const currentProject = useProjectsStore.getState().projects.find((p) => p.id === projectId);
+    if (!currentProject || !currentApp) return;
+
+    updateProjectApp(currentProject.id, currentApp);
+    saveSnapshot(currentProject.id, "Manual save");
+    void clearAutosave(currentProject.id);
     setRecoverableDraft(null);
     markSaved();
-    if (syncMeta?.remoteProjectId && user) {
-      void studioSyncEngine.flushCloudSave(project.id, app, user.id).then((nextMeta) => {
+
+    const currentSync = studioSyncEngine.getState(currentProject.id);
+    if (currentSync?.remoteProjectId && user) {
+      void studioSyncEngine.flushCloudSave(currentProject.id, currentApp, user.id).then((nextMeta) => {
         if (nextMeta.state === "synced") {
           toast.success(`Saved to cloud (rev ${nextMeta.lastConfirmedRevision})`);
         } else {
@@ -182,7 +231,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
     } else {
       toast.success("Saved locally and recorded snapshot");
     }
-  };
+  }, [markSaved, projectId, saveSnapshot, updateProjectApp, user]);
 
   const syncBadge = formatSyncStatusLabel(syncMeta?.state ?? (saveStatus === "saved" ? "saved_locally" : "pending_sync"));
   const syncDotColor =
@@ -256,7 +305,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [handleSave, undo, redo, duplicateSelected, copySelected, pasteClipboard, deleteSelected, selectComponent]);
 
   if (!project) {
     return (
@@ -274,10 +323,10 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
-      <header className="h-12 px-2.5 sm:px-3 border-b border-border bg-surface flex items-center justify-between gap-2 shrink-0 overflow-x-auto thin-scroll">
-        <div className="flex items-center gap-2 shrink-0">
+      <header className="h-[52px] px-3 border-b border-border bg-surface flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <BrandLogo variant="icon" href="/dashboard" />
-          <Button variant="ghost" size="icon" className="h-7 w-7" asChild title="Back to dashboard">
+          <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" asChild title="Back to dashboard">
             <Link href="/dashboard" aria-label="Back to dashboard">
               <ArrowLeft className="h-3.5 w-3.5" />
             </Link>
@@ -309,7 +358,7 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 setTitleValue(project.name);
                 setEditingTitle(true);
               }}
-              className="text-xs font-semibold px-1.5 py-1 rounded hover:bg-hover truncate max-w-[140px]"
+              className="text-[13px] font-semibold px-1.5 py-1 rounded hover:bg-hover truncate max-w-[140px]"
               title="Click to rename"
             >
               {project.name}
@@ -318,35 +367,29 @@ export function StudioShell({ children }: { children: ReactNode }) {
 
           <Badge
             variant="outline"
-            className="text-[10px] font-mono hidden xl:inline-flex items-center gap-1.5"
+            className="text-[10px] font-mono hidden xl:inline-flex items-center gap-1.5 shrink-0"
             title={syncMeta?.lastErrorMessage ?? (lastAutosaveAt ? `IndexedDB autosaved at ${lastAutosaveAt}` : undefined)}
           >
             <span className={cn("h-1.5 w-1.5 rounded-full", syncDotColor)} />
             {syncBadge.label}
           </Badge>
 
-          <div className="hidden md:flex items-center border-l border-border pl-2 ml-1 gap-0.5">
-            <Button variant="ghost" size="icon" className="h-7 w-7" disabled={past.length === 0} onClick={undo} title="Undo (Ctrl+Z)">
+          <div className="hidden md:flex items-center border-l border-border pl-1.5 ml-1 gap-0.5 shrink-0">
+            <Button variant="ghost" size="icon" className="h-7 w-7" disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)">
               <Undo2 className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="icon" className="h-7 w-7" disabled={future.length === 0} onClick={redo} title="Redo (Ctrl+Shift+Z)">
+            <Button variant="ghost" size="icon" className="h-7 w-7" disabled={!canRedo} onClick={redo} title="Redo (Ctrl+Shift+Z)">
               <Redo2 className="h-3.5 w-3.5" />
             </Button>
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleSave} title="Save snapshot (Ctrl+S)">
               <Save className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleExportJson} title="Export .lostgit.json">
-              <Download className="h-3.5 w-3.5" />
-            </Button>
-            <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportJsonFile} />
-            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => importInputRef.current?.click()} title="Import validated JSON">
-              <Upload className="h-3.5 w-3.5" />
-            </Button>
           </div>
+          <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportJsonFile} />
         </div>
 
         <nav className="flex items-center gap-0.5 bg-background border border-border rounded-lg p-0.5 shrink-0" aria-label="Studio modes">
-          {studioModes.map((m) => {
+          {primaryStudioModes.map((m) => {
             const Icon = m.icon;
             const href = `/studio/${project.id}/${m.seg}`;
             const active = pathname === href || (pathname === `/studio/${project.id}` && m.seg === "design");
@@ -355,19 +398,19 @@ export function StudioShell({ children }: { children: ReactNode }) {
                 key={m.seg}
                 href={href}
                 className={cn(
-                  "px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors",
+                  "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors",
                   active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Icon className="h-3 w-3" />
-                <span className="hidden lg:inline">{m.label}</span>
+                <Icon className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{m.label}</span>
               </Link>
             );
           })}
         </nav>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="hidden sm:flex items-center rounded-lg border border-border bg-background p-0.5">
+          <div className="hidden lg:flex items-center rounded-lg border border-border bg-background p-0.5">
             {(
               [
                 { id: "both" as const, label: "Both" },
@@ -389,25 +432,14 @@ export function StudioShell({ children }: { children: ReactNode }) {
             ))}
           </div>
 
-          <div className="hidden xl:flex -space-x-1.5 px-1">
-            {team.slice(0, 3).map((u) => (
-              <span
-                key={u.id}
-                title={u.name}
-                className="h-6 w-6 rounded-full border border-background bg-elevated text-[10px] font-semibold flex items-center justify-center"
-              >
-                {initials(u.name)}
-              </span>
-            ))}
-          </div>
-
           <Button
             variant={collabDrawerOpen ? "default" : "outline"}
             size="sm"
             className="h-7 px-2 text-xs gap-1"
             onClick={() => setCollabDrawerOpen((v) => !v)}
+            title="Collaboration & team"
           >
-            <Users className="h-3 w-3" />
+            <Users className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Team</span>
           </Button>
 
@@ -416,37 +448,48 @@ export function StudioShell({ children }: { children: ReactNode }) {
             size="sm"
             className="h-7 px-2 text-xs gap-1"
             onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+            title="Toggle LostGit AI"
           >
-            <Sparkles className="h-3 w-3" />
+            <Sparkles className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">AI</span>
           </Button>
 
           <Button
-            variant="outline"
             size="sm"
-            className="h-7 px-2 text-xs gap-1 hidden md:inline-flex"
-            onClick={handleExportZip}
-            title="Export complete ZIP bundle"
-          >
-            ZIP
-          </Button>
-
-          <Button
-            size="sm"
-            variant="secondary"
+            variant={pathname.endsWith("/build") ? "default" : "secondary"}
             className="h-7 px-2.5 text-xs gap-1 hidden sm:inline-flex"
-            onClick={() => router.push(`/studio/${project.id}/preview`)}
-          >
-            <Play className="h-3 w-3" /> Run
-          </Button>
-
-          <Button
-            size="sm"
-            className="h-7 px-2.5 text-xs gap-1 hidden md:inline-flex"
             onClick={() => router.push(`/studio/${project.id}/build`)}
           >
-            <Check className="h-3 w-3" /> Build
+            <Hammer className="h-3.5 w-3.5" /> Build
           </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="More studio actions" title="More tools & exports">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48 text-xs">
+              {overflowStudioModes.map((m) => {
+                const Icon = m.icon;
+                return (
+                  <DropdownMenuItem key={m.seg} onClick={() => router.push(`/studio/${project.id}/${m.seg}`)}>
+                    <Icon className="mr-2 h-3.5 w-3.5" /> {m.label}
+                  </DropdownMenuItem>
+                );
+              })}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={handleExportJson}>
+                <Download className="mr-2 h-3.5 w-3.5" /> Export .lostgit.json
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => importInputRef.current?.click()}>
+                <Upload className="mr-2 h-3.5 w-3.5" /> Import JSON schema
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={handleExportZip}>
+                <Download className="mr-2 h-3.5 w-3.5" /> Export native ZIP
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <ThemeToggle compact />
         </div>
@@ -582,8 +625,17 @@ export function StudioShell({ children }: { children: ReactNode }) {
           </aside>
         )}
         {aiDrawerOpen && (
-          <aside className="w-80 sm:w-96 shrink-0 h-full z-20 shadow-xl animate-in slide-in-from-right-4 fade-in duration-200">
-            <AIAssistantPanel onClose={() => setAiDrawerOpen(false)} />
+          <aside
+            className={cn(
+              "shrink-0 h-full z-30 shadow-2xl max-xl:fixed max-xl:right-0 max-xl:top-[52px] max-xl:bottom-0 transition-[width] duration-150",
+              aiExpanded ? "w-[440px] max-w-[92vw]" : "w-[360px] max-w-[90vw]",
+            )}
+          >
+            <AIAssistantPanel
+              expanded={aiExpanded}
+              onToggleExpand={() => setAiExpanded((v) => !v)}
+              onClose={() => setAiDrawerOpen(false)}
+            />
           </aside>
         )}
       </div>

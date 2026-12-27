@@ -1,8 +1,9 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { seedProjects } from "@/data/projects";
 import { blankApp, makeApp } from "@/data/apps";
 import { findTemplate } from "@/data/templates";
+import { safeZustandStorage } from "@/lib/storage/safeStorage";
 import type { AppSchema, BuildStatus, Platform, Project } from "@/types";
 import { slugify, uid } from "@/utils/misc";
 
@@ -42,6 +43,23 @@ interface ProjectsState {
   setBuildStatus: (id: string, status: BuildStatus) => void;
   saveSnapshot: (id: string, label: string, author?: string) => void;
   restoreSnapshot: (id: string, versionId: string) => boolean;
+}
+
+function areAppsEquivalent(a: AppSchema, b: AppSchema): boolean {
+  if (a === b) return true;
+  if (
+    a.name !== b.name ||
+    a.initialScreenId !== b.initialScreenId ||
+    a.theme.mode !== b.theme.mode ||
+    a.theme.primary !== b.theme.primary ||
+    a.theme.font !== b.theme.font ||
+    a.screens.length !== b.screens.length ||
+    a.variables.length !== b.variables.length ||
+    a.workflows.length !== b.workflows.length
+  ) {
+    return false;
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export const useProjectsStore = create<ProjectsState>()(
@@ -90,21 +108,46 @@ export const useProjectsStore = create<ProjectsState>()(
         return project;
       },
       updateProject: (id, patch) =>
-        set((s) => ({
-          projects: s.projects.map((p) =>
-            p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p,
-          ),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1) return s;
+          const current = s.projects[idx]!;
+          let changed = false;
+          for (const key of Object.keys(patch) as (keyof Project)[]) {
+            const nextVal = patch[key];
+            if (key === "app" && nextVal) {
+              if (!areAppsEquivalent(current.app, nextVal as AppSchema)) {
+                changed = true;
+                break;
+              }
+            } else if (!Object.is(current[key], nextVal)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...current, ...patch, updatedAt: new Date().toISOString() };
+          return { projects: nextProjects };
+        }),
       updateProjectApp: (id, app) =>
-        set((s) => ({
-          projects: s.projects.map((p) =>
-            p.id === id ? { ...p, app, updatedAt: new Date().toISOString() } : p,
-          ),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1) return s;
+          const current = s.projects[idx]!;
+          if (areAppsEquivalent(current.app, app)) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...current, app, updatedAt: new Date().toISOString() };
+          return { projects: nextProjects };
+        }),
       toggleFavorite: (id) =>
-        set((s) => ({
-          projects: s.projects.map((p) => (p.id === id ? { ...p, favorite: !p.favorite } : p)),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...s.projects[idx]!, favorite: !s.projects[idx]!.favorite };
+          return { projects: nextProjects };
+        }),
       duplicateProject: (id) => {
         const src = get().projects.find((p) => p.id === id);
         if (!src) return null;
@@ -121,25 +164,44 @@ export const useProjectsStore = create<ProjectsState>()(
         return copy;
       },
       trashProject: (id) =>
-        set((s) => ({
-          projects: s.projects.map((p) => (p.id === id ? { ...p, trashed: true } : p)),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1 || s.projects[idx]!.trashed) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...s.projects[idx]!, trashed: true };
+          return { projects: nextProjects };
+        }),
       restoreProject: (id) =>
-        set((s) => ({
-          projects: s.projects.map((p) => (p.id === id ? { ...p, trashed: false, archived: false } : p)),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1) return s;
+          const cur = s.projects[idx]!;
+          if (!cur.trashed && !cur.archived) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...cur, trashed: false, archived: false };
+          return { projects: nextProjects };
+        }),
       deleteProjectPermanently: (id) =>
-        set((s) => ({
-          projects: s.projects.filter((p) => p.id !== id),
-        })),
+        set((s) => {
+          if (!s.projects.some((p) => p.id === id)) return s;
+          return { projects: s.projects.filter((p) => p.id !== id) };
+        }),
       archiveProject: (id) =>
-        set((s) => ({
-          projects: s.projects.map((p) => (p.id === id ? { ...p, archived: !p.archived } : p)),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...s.projects[idx]!, archived: !s.projects[idx]!.archived };
+          return { projects: nextProjects };
+        }),
       setBuildStatus: (id, buildStatus) =>
-        set((s) => ({
-          projects: s.projects.map((p) => (p.id === id ? { ...p, buildStatus } : p)),
-        })),
+        set((s) => {
+          const idx = s.projects.findIndex((p) => p.id === id);
+          if (idx === -1 || s.projects[idx]!.buildStatus === buildStatus) return s;
+          const nextProjects = [...s.projects];
+          nextProjects[idx] = { ...s.projects[idx]!, buildStatus };
+          return { projects: nextProjects };
+        }),
       saveSnapshot: (id, label, author = "Riya Kapoor") => {
         const project = get().projects.find((p) => p.id === id);
         if (!project) return;
@@ -165,6 +227,6 @@ export const useProjectsStore = create<ProjectsState>()(
         return true;
       },
     }),
-    { name: "lostgit-projects", skipHydration: true },
+    { name: "lostgit-projects", storage: createJSONStorage(() => safeZustandStorage), skipHydration: true },
   ),
 );

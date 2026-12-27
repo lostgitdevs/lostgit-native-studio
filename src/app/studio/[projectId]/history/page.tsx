@@ -19,14 +19,15 @@ export default function StudioHistoryPage() {
   const params = useParams<{ projectId: string }>();
   const projectId = params?.projectId ?? "";
   const { user, cloudConfigured } = useAuth();
-  const { projects, updateProjectApp } = useProjectsStore();
-  const { app, loadProject } = useEditorStore();
+  const project = useProjectsStore((s) => s.projects.find((p) => p.id === projectId));
+  const updateProjectApp = useProjectsStore((s) => s.updateProjectApp);
+  const app = useEditorStore((s) => s.app);
+  const loadProject = useEditorStore((s) => s.loadProject);
   const versionsQuery = useProjectVersions(projectId);
 
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const project = projects.find((p) => p.id === projectId);
   const list = versionsQuery.data ?? [];
   const syncMeta = studioSyncEngine.getState(projectId);
 

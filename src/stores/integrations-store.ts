@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { safeZustandStorage } from "@/lib/storage/safeStorage";
 
 interface IntegrationsState {
   connected: Record<string, { enabled: boolean; config: Record<string, string>; lastTested?: string }>;
@@ -48,6 +49,6 @@ export const useIntegrationsStore = create<IntegrationsState>()(
           },
         })),
     }),
-    { name: "lostgit-integrations", skipHydration: true },
+    { name: "lostgit-integrations", storage: createJSONStorage(() => safeZustandStorage), skipHydration: true },
   ),
 );
