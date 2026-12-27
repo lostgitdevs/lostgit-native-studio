@@ -1,0 +1,57 @@
+name: LostGit Native Studio CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-build:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_APP_ENV: test
+      BILLING_MODE: test
+      LIVE_PAYMENTS_ENABLED: "false"
+      AI_PAID_REQUESTS_ENABLED: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript strict typecheck
+        run: pnpm typecheck
+
+      - name: ESLint code quality check
+        run: pnpm lint
+
+      - name: Verify SQL migrations ordering
+        run: |
+          ls -1 supabase/migrations/*.sql | sort -c
+          echo "Verified $(ls -1 supabase/migrations/*.sql | wc -l) ordered SQL migrations."
+
+      - name: Run automated test suite
+        run: pnpm test
+
+      - name: Build production Next.js bundle
+        env:
+          NODE_ENV: production
+        run: pnpm build
