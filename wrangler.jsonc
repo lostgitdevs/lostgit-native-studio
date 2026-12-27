@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lostgit-native-studio",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "minify": true,
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "services": [
+    { "binding": "WORKER_SELF_REFERENCE", "service": "lostgit-native-studio" }
+  ],
+  "vars": {
+    "STUDIO_RUNTIME": "cloudflare",
+    "BILLING_MODE": "test",
+    "LIVE_PAYMENTS_ENABLED": "false",
+    "AI_PAID_REQUESTS_ENABLED": "false"
+  }
+}

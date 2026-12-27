@@ -1,9 +1,16 @@
+import { isStudioWorker } from "@/lib/worker-runtime";
 import { NextResponse } from "next/server";
 import { sharedBuildOrchestrator } from "@/features/builds/orchestrator/buildQueue";
 import { probeLocalToolchains } from "@/features/builds/worker/toolchainProbe";
 import { getRuntimeEnvironmentReport } from "@/lib/env";
 
 export async function GET() {
+  if (isStudioWorker()) {
+    return NextResponse.json(
+      { ok: true, runtime: "cloudflare", scope: "liveness" },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const env = getRuntimeEnvironmentReport();
   const toolchains = await probeLocalToolchains();
   const jobs = sharedBuildOrchestrator.listJobs();

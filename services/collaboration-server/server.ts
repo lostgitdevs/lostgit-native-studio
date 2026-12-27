@@ -105,8 +105,9 @@ wss.on("connection", (ws, req) => {
 });
 
 if (process.env.START_COLLAB_SERVER === "true") {
-  httpServer.listen(PORT, () => {
-    console.log(`[lostgit-collab] Authenticated WebSocket server listening on :${PORT}`);
+  if (process.env.NODE_ENV === "production") throw new Error("Local collaboration simulator cannot run in production.");
+  httpServer.listen(PORT, "127.0.0.1", () => {
+    console.log(`[lostgit-collab] Local simulator listening on 127.0.0.1:${PORT}`);
   });
 }
 

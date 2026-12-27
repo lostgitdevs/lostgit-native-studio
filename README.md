@@ -31,3 +31,7 @@ pnpm typecheck
 pnpm test
 pnpm build
 ```
+
+## Phase 13 deployment
+
+See [Cloudflare Workers setup and release checks](docs/phase-13-cloudflare.md) for the Next.js web deployment, CI variables and backend limitations.

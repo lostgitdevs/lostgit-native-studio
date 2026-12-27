@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { sharedCommercialEngine } from "@/features/billing/engine/commercialEngine";
@@ -19,6 +20,7 @@ const CheckoutRequestZod = z.object({
 });
 
 export async function GET(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const workspaceId = req.nextUrl.searchParams.get("workspaceId") ?? "ws_default";
   const subscription = sharedCommercialEngine.getWorkspaceSubscription(workspaceId);
   const entitlements = sharedCommercialEngine.getWorkspaceEntitlements(workspaceId);
@@ -45,6 +47,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   let body: unknown;
   try {
     body = await req.json();

@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -18,6 +19,7 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ buildId: string }> },
 ) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const { buildId } = await context.params;
   const artifactId = req.nextUrl.searchParams.get("artifactId") ?? undefined;
   const rawToken = req.nextUrl.searchParams.get("token");
@@ -84,6 +86,7 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ buildId: string }> },
 ) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const { buildId } = await context.params;
   let raw: unknown;
   try {

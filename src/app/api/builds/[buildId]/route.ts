@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { sharedBuildOrchestrator } from "@/features/builds/orchestrator/buildQueue";
@@ -10,6 +11,7 @@ export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ buildId: string }> },
 ) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const { buildId } = await context.params;
   const job = sharedBuildOrchestrator.getJob(buildId);
   if (!job) {
@@ -22,6 +24,7 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ buildId: string }> },
 ) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const { buildId } = await context.params;
   let body: unknown;
   try {

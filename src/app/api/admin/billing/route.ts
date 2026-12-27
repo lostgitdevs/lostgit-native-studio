@@ -1,3 +1,4 @@
+import { isStudioWorker, unavailableOnWorker } from "@/lib/worker-runtime";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { sharedCommercialEngine } from "@/features/billing/engine/commercialEngine";
@@ -38,6 +39,7 @@ const AdminActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function GET(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   const actorId = req.nextUrl.searchParams.get("adminUserId") ?? "";
   const role = actorId ? sharedCommercialEngine.getPlatformAdminRole(actorId) : null;
   if (!role) {
@@ -61,6 +63,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (isStudioWorker()) return unavailableOnWorker();
   let raw: unknown;
   try {
     raw = await req.json();
