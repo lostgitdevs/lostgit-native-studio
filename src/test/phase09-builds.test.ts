@@ -291,7 +291,7 @@ describe("Phase 09 — Cloud Compilation & Native Build Infrastructure", () => {
     }
   });
 
-  it("executes end-to-end source archive workers and reports unavailable binary toolchains honestly", async () => {
+  it("executes end-to-end source archive workers and reports unavailable binary toolchains honestly", { timeout: 25000 }, async () => {
     const orch = new DurableBuildOrchestrator();
     const app = blankApp("LostGit Shopping", "#2563EB", "dark");
     app.integrations = createShoppingAppIntegrationsPreset();

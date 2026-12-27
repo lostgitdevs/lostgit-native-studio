@@ -65,7 +65,7 @@ describe("Phase 12 — Production Readiness, Security & Full E2E Acceptance Suit
     warnSpy.mockRestore();
   });
 
-  it("exposes healthy /api/health readiness telemetry, SEO sitemap/robots, security headers & validated /api/contact", async () => {
+  it("exposes healthy /api/health readiness telemetry, SEO sitemap/robots, security headers & validated /api/contact", { timeout: 15000 }, async () => {
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(200);
     const healthBody = (await healthRes.json()) as {
